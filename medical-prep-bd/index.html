@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="bn" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>মেডিকেল প্রস্তুতি</title>
+  <meta name="description" content="এমবিবিএস ও বিডিএস ভর্তি পরীক্ষার প্রস্তুতি: বিষয়ভিত্তিক প্রশ্ন, অনুশীলন ও আসল পরীক্ষার মতো মডেল টেস্ট। লগইন ছাড়াই, বিনামূল্যে।">
+  <meta name="theme-color" content="#0a8f7c">
+  <meta property="og:title" content="মেডিকেল প্রস্তুতি">
+  <meta property="og:description" content="লগইন ছাড়াই শিখুন, অনুশীলন করুন, মডেল টেস্ট দিন।">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="assets/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" id="fav">
+  <link rel="apple-touch-icon" href="assets/icons/apple-touch-icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="preload" href="fonts/anek-bangla-bengali-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="fonts/fonts.css">
+  <link rel="stylesheet" href="css/style.css">
+  <script>
+    // set the theme before first paint so there is no flash
+    try {
+      var p = JSON.parse(localStorage.getItem("mpb:prefs") || "{}");
+      var dark = p.theme === "dark" || ((!p.theme || p.theme === "auto") && matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      if (p.font) document.documentElement.style.setProperty("--fs", p.font);
+    } catch (e) {}
+  </script>
+</head>
+<body>
+  <canvas id="bg" aria-hidden="true"></canvas>
+  <div class="app">
+    <div id="banner"></div>
+    <header class="top"><div class="top-in" id="top"></div></header>
+    <main id="view" tabindex="-1"><div class="skel" style="width:60%;height:34px"></div><div class="skel" style="width:90%"></div><div class="skel" style="width:80%"></div></main>
+    <footer class="foot"><div class="foot-in" id="foot"></div></footer>
+  </div>
+  <nav class="dock" id="dock" aria-label="প্রধান মেনু"></nav>
+  <noscript><p style="padding:1rem">এই সাইট চালাতে জাভাস্ক্রিপ্ট চালু করতে হবে।</p></noscript>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

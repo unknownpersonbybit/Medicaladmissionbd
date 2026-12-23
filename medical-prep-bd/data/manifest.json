@@ -1,0 +1,61 @@
+{
+ "subjects": [
+  {
+   "key": "biology",
+   "name": "জীববিজ্ঞান",
+   "lang": "bn",
+   "file": "biology.json",
+   "total": 2936,
+   "clean": 2140,
+   "flagged": 796
+  },
+  {
+   "key": "chemistry",
+   "name": "রসায়ন",
+   "lang": "bn",
+   "file": "chemistry.json",
+   "total": 2480,
+   "clean": 1239,
+   "flagged": 1241
+  },
+  {
+   "key": "physics",
+   "name": "পদার্থবিজ্ঞান",
+   "lang": "bn",
+   "file": "physics.json",
+   "total": 1493,
+   "clean": 1424,
+   "flagged": 69
+  },
+  {
+   "key": "english",
+   "name": "English",
+   "lang": "en",
+   "file": "english.json",
+   "total": 1499,
+   "clean": 1347,
+   "flagged": 152
+  },
+  {
+   "key": "gk",
+   "name": "সাধারণ জ্ঞান ও মেধা যাচাই",
+   "lang": "bn",
+   "file": "gk.json",
+   "total": 1484,
+   "clean": 1228,
+   "flagged": 256
+  }
+ ],
+ "flag_help": {
+  "tail": "প্রশ্নের শেষে ? এর পরে অতিরিক্ত শব্দ (অপশনের অংশ প্রশ্নে চলে এসেছে)",
+  "multiq": "প্রশ্নে একাধিক প্রশ্নচিহ্ন (দুটি প্রশ্ন জুড়ে গেছে)",
+  "badstart": "লেখা অসম্পূর্ণভাবে শুরু হয়েছে",
+  "script": "অন্য ভাষার অপ্রাসঙ্গিক অক্ষর আছে",
+  "dupopt": "দুটি অপশন হুবহু এক",
+  "dangling": "অপশন অসম্পূর্ণ (ও / এবং / — দিয়ে শেষ)",
+  "missing": "চারটি অপশন পাওয়া যায়নি",
+  "conflict": "একই প্রশ্নে ভিন্ন উত্তর পাওয়া গেছে",
+  "mixlang": "ইংরেজি প্রশ্নে বাংলা অংশ ঢুকে গেছে",
+  "badans": "সঠিক উত্তরের অপশন পাওয়া যায়নি"
+ }
+}
