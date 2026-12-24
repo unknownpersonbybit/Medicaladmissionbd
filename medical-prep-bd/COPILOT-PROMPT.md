@@ -49,12 +49,12 @@ STEPS
 7. Verify and report:
    - GET https://<username>.github.io/<repo>/data/manifest.json returns JSON with 5 subjects.
    - GET <worker address>/api/health returns {"ok":true}.
-   - GET <worker address>/api/public returns JSON (settings may be empty).
+   - GET <worker address>/api/bootstrap returns JSON with "settings" and "bank" (settings may be empty).
    Print the final result as:
      Site:  https://<username>.github.io/<repo>/
      Admin: https://<username>.github.io/<repo>/#/admin
      Worker: <worker address>
-   and a 5-line checklist telling the user what to do next in the admin panel: set logo and developer photo (সাইট সেটিংস), set the exam date, fix the flagged questions (প্রশ্ন সম্পাদনা), add ads only if wanted (বিজ্ঞাপন), and download a backup (ডেটা ও ব্যাকআপ).
+   and a 5-line checklist telling the user what to do next in the admin panel: set logo and developer photo (সাইট সেটিংস), set the exam date, fix the flagged questions (প্রশ্ন সম্পাদনা), upload questions with explanations from ONE file (প্রশ্ন ও ব্যাখ্যা আপলোড), turn on Google login and Premium only if wanted (প্রিমিয়াম ও লগইন; both are OFF by default and need the Google steps in SETUP-GUIDE-BN.md), add ads only if wanted (বিজ্ঞাপন), and download a backup (ডেটা ও ব্যাকআপ).
 
 FINISH by telling the user, in Bangla and in two sentences, that the site is live, and that the 2,514 questions marked "যাচাই বাকি" stay hidden from students until they are fixed or confirmed in the admin panel, and that answers should be checked by a teacher.
 ````
@@ -62,6 +62,6 @@ FINISH by telling the user, in Bangla and in two sentences, that the site is liv
 ---
 
 ## নোট
-- এই প্রম্পট শুধু **ডিপ্লয়** করে। প্রশ্ন ঠিক করা, লোগো বসানো, বিজ্ঞাপন, লেখা বদলানো সব অ্যাডমিন প্যানেল থেকে হবে।
+- এই প্রম্পট শুধু **ডিপ্লয়** করে। প্রশ্ন ঠিক করা, লোগো বসানো, বিজ্ঞাপন, লেখা বদলানো, প্রশ্ন ও ব্যাখ্যা আপলোড সব অ্যাডমিন প্যানেল থেকে হবে। গুগল লগইন ও প্রিমিয়াম ডিফল্টে বন্ধ; চালু করতে `SETUP-GUIDE-BN.md`-এর “গুগল লগইন ও প্রিমিয়াম” অংশ দেখুন।
 - Cloudflare লগইন ও পাসওয়ার্ড টাইপ করা Copilot আপনার হয়ে করতে পারে না। এটা নিরাপত্তার জন্যই।
 - `gh` (GitHub CLI) থাকলে ধাপ আরও স্বয়ংক্রিয় হয়: https://cli.github.com

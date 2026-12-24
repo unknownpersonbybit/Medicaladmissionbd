@@ -5,7 +5,7 @@
    - pages and question files: network first, cached copy when offline
    - fonts, styles, scripts, images: cached copy first, refreshed in the background
    - the Cloudflare API is never cached here (the app keeps its own small copy) */
-const VERSION = "mpb-1.1.0";
+const VERSION = "mpb-1.2.0";
 const SHELL = [
   "./",
   "index.html",
@@ -19,19 +19,28 @@ const SHELL = [
   "data/notes.json",
   "js/ads.js",
   "js/app.js",
+  "js/auth.js",
   "js/bg.js",
   "js/config.js",
   "js/data.js",
+  "js/ent.js",
+  "js/errors.js",
+  "js/flags.js",
+  "js/gate.js",
   "js/importer.js",
+  "js/merge.js",
   "js/qcard.js",
   "js/store.js",
+  "js/sync.js",
   "js/texts.js",
   "js/util.js",
+  "js/views/admin-premium.js",
   "js/views/admin-tabs.js",
   "js/views/admin.js",
   "js/views/exam.js",
   "js/views/home.js",
   "js/views/me.js",
+  "js/views/premium.js",
   "js/views/review.js",
   "js/views/study.js",
   "fonts/anek-bangla-bengali-400-normal.woff2",

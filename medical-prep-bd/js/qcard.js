@@ -2,7 +2,7 @@
 import { h, icon, bn, LETTERS, toast, modal, copyText } from "./util.js";
 import { t } from "./texts.js";
 import { bookmarks, learned, qnotes, asked } from "./store.js";
-import { api, developer, S, getQ } from "./data.js";
+import { api, developer, S, getQ, explFor, premiumOn } from "./data.js";
 
 /**
  * mode: "learn"    answer shown from the start
@@ -53,14 +53,24 @@ export function questionBlock({ item, number, mode, onPick, tools = true, extra 
         h("b", {}, t("ভুল হয়েছে")),
         h("p", {}, t("আপনি বেছেছেন {pick}। সঠিক উত্তর {ans}: {text}", { pick: LETTERS[item.pick], ans: LETTERS[item.a], text: item.o[item.a] })),
         explanationBody(true)));
-    } else if (item.e) {
-      explBox.append(explanationBody(mode === "learn" ? false : false));
+    } else {
+      const b = explanationBody(false);
+      if (b) explBox.append(b);
     }
   }
   function explanationBody(open) {
-    if (item.e) {
-      const box = h("details", { class: "expl", open: open || mode === "review" ? "" : null }, h("summary", {}, h("span", { html: icon("bulb") }), t("ব্যাখ্যা")), h("p", { class: "expl-text", lang }, item.e));
-      return box;
+    const x = explFor(item.id, item.e);
+    if (x && x.locked) {
+      if (!open && mode !== "learn" && mode !== "review") return null;
+      return h("div", { class: "expl locked" }, h("span", { html: icon("lock") }), h("p", { class: "small" }, t("এই প্রশ্নের ব্যাখ্যা প্রিমিয়ামে দেখা যায়।")),
+        premiumOn() ? h("a", { class: "btn btn-sm btn-primary", href: "#/premium" }, t("প্রিমিয়াম দেখুন")) : null);
+    }
+    if (x) {
+      const badge = x.s === "reviewed" ? h("span", { class: "chip ok" }, t("বিশেষজ্ঞ যাচাইকৃত"), x.rv ? " · " + x.rv : "") : x.s === "draft" ? h("span", { class: "chip warn" }, t("খসড়া — যাচাই চলছে")) : null;
+      return h("details", { class: "expl", open: open || mode === "review" ? "" : null }, h("summary", {}, h("span", { html: icon("bulb") }), t("ব্যাখ্যা"), badge ? h("span", { class: "expl-badge" }, badge) : null),
+        h("p", { class: "expl-text", lang }, x.t),
+        x.r ? h("p", { class: "expl-ref small" }, t("সূত্র: {ref}", { ref: x.r })) : null,
+        h("p", { class: "expl-note small muted" }, t("এটি পড়ার সহায়ক ব্যাখ্যা। চূড়ান্ত প্রস্তুতির আগে পাঠ্যবইয়ের সঙ্গে মিলিয়ে নিন।")));
     }
     if (!open) return null;
     const done = asked.has(item.id);

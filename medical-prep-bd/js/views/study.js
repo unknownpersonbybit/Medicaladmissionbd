@@ -1,5 +1,6 @@
 import { h, icon, bn, pct, LETTERS, confetti, shuffle } from "../util.js";
-import { S, loadSubject, loadAll, setsOf, subjectName, subjectStyle, present, getQ, visible, pool } from "../data.js";
+import { S, loadSubject, loadAll, setsInfo, subjectName, subjectStyle, present, getQ, visible, pool, isLocked, premiumOn, featureLocked } from "../data.js";
+import { premiumPrompt } from "./premium.js";
 import { stats, learned, bookmarks, mistakes, lastStudy, prefs } from "../store.js";
 import { adBox, practiceAd } from "../ads.js";
 import { questionBlock } from "../qcard.js";
@@ -16,11 +17,13 @@ export async function studySet(root, [key, setNo], query) {
   setNo = Number(setNo);
   const mode = ["learn", "practice", "flash"].includes(query.mode) ? query.mode : "learn";
   await loadSubject(key);
-  const sets = setsOf(key, "learn");
-  const cur = sets.find((s) => s.n === setNo);
+  const every = setsInfo(key, "learn");
+  const sets = every.filter((s) => s.items.length);
+  const cur = every.find((s) => s.n === setNo);
+  if (cur && !cur.items.length) return root.append(h("div", { class: "empty" }, h("div", { class: "sb", style: { "--c": "var(--brand)" }, html: icon("lock") }), h("h2", {}, t("এই সেটের সব প্রশ্ন প্রিমিয়ামে")), h("p", {}, t("এই সেটে {n}টি প্রশ্ন আছে যা প্রিমিয়াম সদস্যরা পান।", { n: bn(cur.locked) })), premiumOn() ? h("a", { class: "btn btn-primary", href: "#/premium" }, t("প্রিমিয়াম দেখুন")) : null, h("a", { class: "btn btn-ghost", href: "#/s/" + key }, t("সেটের তালিকা"))));
   if (!cur) return root.append(h("div", { class: "empty" }, h("h2", {}, t("এই সেটে কোনো প্রশ্ন নেই")), h("a", { class: "btn", href: "#/s/" + key }, t("সেটের তালিকা"))));
   const st = subjectStyle(key);
-  const idx = sets.indexOf(cur);
+  const idx = sets.findIndex((s) => s.n === setNo);
   lastStudy.set({ key, set: setNo, mode });
   const header = h("div", { style: { "--c": st.color } },
     h("div", { class: "row", style: { marginBottom: "0.7rem" } },
@@ -29,7 +32,7 @@ export async function studySet(root, [key, setNo], query) {
       h("div", { class: "row tools-r" },
         h("button", { class: "icon-btn", type: "button", "aria-label": t("লেখা ছোট করুন"), title: t("লেখা ছোট করুন"), onclick: () => fontStep(-0.05) }, h("b", { style: { fontSize: "0.8rem" } }, "A−")),
         h("button", { class: "icon-btn", type: "button", "aria-label": t("লেখা বড় করুন"), title: t("লেখা বড় করুন"), onclick: () => fontStep(0.05) }, h("b", { style: { fontSize: "1.05rem" } }, "A+")),
-        mode === "learn" ? h("button", { class: "icon-btn", type: "button", "aria-label": t("প্রিন্ট বা পিডিএফ"), title: t("প্রিন্ট বা পিডিএফ"), onclick: () => window.print(), html: icon("print") }) : null)),
+        mode === "learn" ? h("button", { class: "icon-btn", type: "button", "aria-label": t("প্রিন্ট বা পিডিএফ"), title: t("প্রিন্ট বা পিডিএফ"), onclick: () => (featureLocked("exportPdf") ? premiumPrompt(t("সেট প্রিন্ট ও পিডিএফ প্রিমিয়াম সুবিধা।")) : window.print()), html: icon("print") }) : null)),
     modeSeg(key, setNo, mode));
   root.append(header);
   const body = h("div", { style: { marginTop: "0.8rem" } });
@@ -52,6 +55,7 @@ export async function studySet(root, [key, setNo], query) {
     const jumpBox = h("div", { class: "navgrid jumpgrid hide" });
     const drawJump = () => { jumpBox.innerHTML = ""; cur.items.forEach((q) => jumpBox.append(h("button", { type: "button", class: "nb" + (learned.has(q.id) ? " ok" : ""), "aria-label": t("প্রশ্ন {i}", { i: bn(q.n) }), onclick: () => { const el = list.querySelector(`[data-id="${q.id}"]`); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); } }, bn(q.n)))); };
     const jumpBtn = h("button", { class: "chip", type: "button", onclick: () => { drawJump(); jumpBox.classList.toggle("hide"); jumpBtn.classList.toggle("on", !jumpBox.classList.contains("hide")); } }, h("span", { html: icon("grid") }), t("প্রশ্ন নম্বরে যান"));
+    if (cur.locked && premiumOn()) body.append(h("a", { class: "notice premium-note", href: "#/premium", style: { display: "flex", textDecoration: "none", marginBottom: "0.6rem" } }, h("span", { html: icon("lock") }), h("span", {}, t("এই সেটের আরও {n}টি প্রশ্ন প্রিমিয়ামে আছে।", { n: bn(cur.locked) }))));
     body.append(h("div", { class: "row", style: { margin: "0.3rem 0" } }, h("span", { class: "muted small grow" }, t("সঠিক উত্তর সবুজ বৃত্তে দেখানো আছে।")), jumpBtn, toggle), jumpBox, list, adBox("study"));
   } else if (mode === "practice") {
     const items = cur.items.filter((q) => visible(q, "test"));
@@ -155,7 +159,7 @@ function flashcards(container, qs) {
 export async function drill(root, [kind]) {
   await loadAll();
   const ids = kind === "mistakes" ? mistakes.ids() : kind === "saved" ? Object.keys(bookmarks.all()) : Object.keys(learned.all());
-  const qs = ids.map(getQ).filter((q) => q && !q.hidden);
+  const qs = ids.map(getQ).filter((q) => q && !q.hidden && !isLocked(q));
   const titles = { mistakes: t("ভুল খাতা থেকে অনুশীলন"), saved: t("সংরক্ষিত প্রশ্নের অনুশীলন"), learned: t("শেখা প্রশ্নের পুনরাবৃত্তি") };
   root.append(h("div", { class: "row", style: { marginBottom: "0.8rem" } }, h("a", { class: "icon-btn", href: kind === "mistakes" ? "#/mistakes" : "#/saved", "aria-label": t("পিছনে"), html: icon("back") }), h("h1", { style: { fontSize: "1.5rem", margin: 0 } }, titles[kind])));
   const box = h("div");

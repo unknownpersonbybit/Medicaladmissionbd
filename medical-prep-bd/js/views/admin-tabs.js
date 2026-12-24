@@ -1,192 +1,322 @@
-/* Admin tabs: add questions in bulk, explanations, ads, and editable site texts. (Split from admin.js to keep files short.) */
+/* Admin tabs: ONE-FILE upload of questions with explanations, the explanation manager, ads, and editable site texts. (Split from admin.js to keep files short.) */
 import { h, icon, bn, fmtDate, toast, confirmBox, downloadFile, LETTERS, norm, pct } from "../util.js";
-import { S, loadAll, loadSubject, subjectKeys, subjectName, getQ, addAdminQuestion, dropAdminQuestion, refreshOverride, setting, adsConfig } from "../data.js";
+import { S, loadAll, loadSubject, loadRemote, subjectKeys, subjectName, getQ, refreshOverride, setting, adsConfig, explFor } from "../data.js";
 import { setTexts, parseTexts } from "../texts.js";
-import { parseQuestionFile, markDuplicates, normalizeItem, parseExplanationFile } from "../importer.js";
+import { TEMPLATE_CSV, TEMPLATE_JSON, readFile, analyse, toPayload, errorCsv, toTemplateCsv, normText, LIMITS, FLAG_TEXT } from "../importer.js";
 import { renderSlot, slotUsable } from "../ads.js";
 
 const readText = (file) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result)); r.onerror = rej; r.readAsText(file); });
 const readDataUrl = (file) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
 const chunk = (arr, n) => { const out = []; for (let i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n)); return out; };
 const MAX_FILE = 3_000_000;
+const JOB = "mpb-import-job";
+const jobRead = () => { try { return JSON.parse(localStorage.getItem(JOB) || "null"); } catch { return null; } };
+const jobWrite = (j) => { try { if (j) localStorage.setItem(JOB, JSON.stringify(j)); else localStorage.removeItem(JOB); } catch { /* storage full or blocked: the upload still works, only "resume" is lost */ } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** make the site see what was just uploaded: new manifest, reload the subject, forget cached explanations */
+async function refreshAfterImport(subject) {
+  await loadRemote();
+  S.xdone = new Set(); S.expl = {}; S.xlocked = new Set();
+  const sub = S.subjects[subject];
+  if (sub) { sub.list = null; sub.byId = new Map(); sub.loading = null; await loadSubject(subject); }
+}
 
 function fileOrPaste(label, accept, onText) {
   const ta = h("textarea", { rows: 6, placeholder: "এখানে পেস্ট করুন, অথবা নিচের বোতাম দিয়ে ফাইল বেছে নিন", "aria-label": label, style: { fontFamily: "monospace", fontSize: "0.85rem" } });
   const file = h("input", { type: "file", accept, class: "hide", onchange: async (e) => {
     const f = e.target.files[0]; if (!f) return;
     if (f.size > MAX_FILE) return toast("ফাইল ৩ এমবির বেশি। ভাগ করে দিন", "err");
-    ta.value = await readText(f); e.target.value = ""; onText(ta.value);
+    ta.value = await readText(f); e.target.value = ""; onText(ta.value, f.name);
   } });
   const pickBtn = h("button", { class: "btn btn-sm", type: "button", onclick: () => file.click() }, h("span", { html: icon("upload") }), "ফাইল বেছে নিন");
   return { ta, file, pickBtn };
 }
 
 /* ======================================================================
-   নতুন প্রশ্ন: batch upload + one-by-one
+   প্রশ্ন ও ব্যাখ্যা আপলোড (এক ফাইলে প্রশ্ন + ব্যাখ্যা)
    ====================================================================== */
-export async function addTab(box, ctx) {
+const MODE_TEXT = { new: "শুধু নতুনগুলো যোগ করুন (প্রস্তাবিত)", update: "বিদ্যমান প্রশ্নও আপডেট করুন", replace: "প্রতিস্থাপন করুন (ব্যাখ্যাও ফাঁকা হলে মুছবে)" };
+const ACT_LABEL = { new: ["নতুন", "ok"], update: ["আপডেট", "warn"], expl: ["শুধু ব্যাখ্যা", "ok"], "expl-only": ["শুধু ব্যাখ্যা", "ok"], skip: ["আগে থেকে আছে", ""] };
+
+export async function uploadTab(box, ctx) {
+  const st = { subject: subjectKeys()[0], mode: "new", name: "", analysis: null, reviewed: false, reviewer: "", rights: false, running: false };
   const keys = subjectKeys();
-  const subjSel = h("select", { "aria-label": "বিষয়" }, keys.map((k) => h("option", { value: k }, subjectName(k))));
-  const preview = h("div", { style: { marginTop: "1rem" } });
-  let parsed = null;
-  const fp = fileOrPaste("প্রশ্নের ফাইল", ".json,.csv,.tsv,.txt,application/json,text/csv", () => check());
-  const skipDup = h("input", { type: "checkbox", checked: true });
+  const subjSel = h("select", { "aria-label": "বিষয়", onchange: () => { st.subject = subjSel.value; check(); } }, keys.map((k) => h("option", { value: k }, subjectName(k))));
+  const modeSel = h("select", { "aria-label": "পদ্ধতি", onchange: () => { st.mode = modeSel.value; check(); } }, Object.entries(MODE_TEXT).map(([v, l]) => h("option", { value: v }, l)));
+  const fp = fileOrPaste("প্রশ্ন ও ব্যাখ্যার ফাইল", ".csv,.json,.tsv,.txt,text/csv,application/json", (text, name) => { st.name = name || ""; check(); });
+  fp.ta.addEventListener("input", () => { st.name = ""; clearTimeout(fp.t); fp.t = setTimeout(check, 350); });
+  const preview = h("div", { style: { marginTop: "0.8rem" } }), history = h("div"), resumeBox = h("div");
+  const rightsIn = h("input", { type: "checkbox", onchange: (e) => { st.rights = e.target.checked; sync(); } });
+  const revIn = h("input", { type: "checkbox", onchange: (e) => { st.reviewed = e.target.checked; revName.disabled = !st.reviewed; sync(); } });
+  const revName = h("input", { type: "text", placeholder: "যাচাইকারীর নাম (যেমন: ডা. রহমান)", disabled: true, maxlength: 60, oninput: (e) => { st.reviewer = e.target.value; sync(); } });
+  const go = h("button", { class: "btn btn-primary", type: "button", disabled: true, onclick: () => start() }, h("span", { html: icon("upload") }), "আপলোড শুরু করুন");
+  const bar = h("div", { class: "bar hide", style: { height: "10px", margin: "0.6rem 0" } }, h("i", { style: { width: "0%" } })), status = h("p", { class: "muted small" });
+  const sync = () => { go.disabled = st.running || !st.analysis || !st.analysis.payload.length || !st.rights || (st.reviewed && !st.reviewer.trim()); };
 
+  async function context() {
+    await loadSubject(st.subject);
+    const list = S.subjects[st.subject].list || [];
+    const existing = new Map(), byText = new Map();
+    let maxSerial = 0;
+    for (const q of list) { existing.set(q.n, q.q); byText.set(normText(q.q), q.n); if (q.n > maxSerial) maxSerial = q.n; }
+    return { existing, byText, maxSerial };
+  }
   async function check() {
-    preview.innerHTML = "";
-    if (!fp.ta.value.trim()) return toast("আগে ফাইল বা লেখা দিন", "err");
-    const key = subjKey();
-    await loadSubject(key);
-    parsed = parseQuestionFile(fp.ta.value);
-    if (parsed.fatal) return preview.append(h("p", { class: "notice" }, parsed.fatal));
-    markDuplicates(parsed.items, S.subjects[key].list);
-    draw();
+    preview.innerHTML = ""; st.analysis = null; sync();
+    const text = fp.ta.value.trim();
+    if (!text) return;
+    const rd = readFile(text);
+    if (rd.fatal) return preview.append(h("p", { class: "notice" }, rd.fatal));
+    if (rd.rows.length > LIMITS.rows) return preview.append(h("p", { class: "notice" }, `একসঙ্গে সর্বোচ্চ ${bn(LIMITS.rows)}টি সারি আপলোড করা যায় (ফাইলে আছে ${bn(rd.rows.length)}টি)। ফাইল ভাগ করে দিন।`));
+    const cx = await context();
+    const a = analyse(rd.rows, cx, st.mode);
+    a.payload = toPayload(a.items, { replace: st.mode === "replace" });
+    a.cx = cx; st.analysis = a;
+    draw(a); sync();
   }
-  const subjKey = () => subjSel.value;
-
-  function draw() {
+  function draw(a) {
     preview.innerHTML = "";
-    const ok = parsed.items.filter((x) => x.row), bad = parsed.items.filter((x) => x.error), dup = ok.filter((x) => x.dup);
-    const toAdd = ok.filter((x) => !(skipDup.checked && x.dup));
-    preview.append(h("div", { class: "row" }, h("span", { class: "chip ok" }, "ঠিক আছে " + bn(ok.length - dup.length)), h("span", { class: "chip warn" }, "আগে থেকেই আছে " + bn(dup.length)), h("span", { class: "chip bad" }, "ভুল আছে " + bn(bad.length))));
-    if (bad.length) preview.append(h("div", { class: "panel", style: { margin: "0.8rem 0" } }, h("b", {}, "যে সারিগুলোতে ভুল আছে (ঠিক করে আবার দিন)"), h("ul", { class: "small", style: { margin: "0.4rem 0 0", paddingLeft: "1.1rem" } }, bad.slice(0, 30).map((x) => h("li", {}, "সারি " + bn(x.line) + ": " + x.error)), bad.length > 30 ? h("li", {}, "…আরও " + bn(bad.length - 30) + "টি") : null)));
-    if (ok.length) {
-      preview.append(h("p", { class: "muted small", style: { marginTop: "0.8rem" } }, "প্রথম কয়েকটি প্রশ্নের নমুনা (সঠিক উত্তর সবুজ):"),
-        h("div", { class: "ruled" }, ok.slice(0, 5).map((x) => h("div", { class: "q nonum" }, h("p", { class: "q-text" }, x.row.q + (x.dup ? "  [আগে আছে]" : "")),
-          h("div", { class: "q-side" }, x.row.o.map((t, i) => h("div", { class: "opt " + (i === x.row.a ? "correct" : "dim") }, h("span", { class: "bubble" }, h("b", {}, LETTERS[i])), h("span", { class: "t" }, t)))), x.row.e ? h("p", { class: "muted small" }, "ব্যাখ্যা: " + x.row.e) : null))));
-      preview.append(h("label", { class: "check", style: { margin: "0.8rem 0" } }, skipDup, h("span", { class: "bubble" }, h("b", {}, "✓")), "আগে থেকে থাকা প্রশ্ন বাদ দিন"));
-      skipDup.onchange = draw;
-      preview.append(h("button", { class: "btn btn-primary", type: "button", disabled: !toAdd.length, onclick: () => doImport(toAdd.map((x) => x.row)) }, h("span", { html: icon("plus") }), bn(toAdd.length) + "টি প্রশ্ন যোগ করুন"));
+    const s = a.sum;
+    const chip = (n, l, k) => (n ? h("span", { class: "chip " + (k || "") }, bn(n) + " " + l) : null);
+    preview.append(h("div", { class: "row wrap", style: { gap: "0.4rem" } },
+      chip(s.new, "নতুন প্রশ্ন", "ok"), chip(s.withExpl, "ব্যাখ্যা সহ", "ok"), chip(s.noExpl, "ব্যাখ্যা ছাড়া", "warn"), chip(s.update, "বিদ্যমান আপডেট", "warn"), chip(s.expl, "শুধু ব্যাখ্যা যোগ", "ok"),
+      chip(s.dup, "ডুপ্লিকেট (বাদ)", "bad"), chip(s.flagged, "সমস্যাযুক্ত (লুকানো থাকবে)", "warn"), chip(s.skip, "আগে থেকে আছে (বাদ)", ""), chip(s.bad, "ত্রুটি (বাদ)", "bad")));
+    const bads = a.items.filter((x) => x.errors.length);
+    if (bads.length) {
+      preview.append(h("div", { class: "panel", style: { margin: "0.7rem 0" } }, h("b", {}, "যেসব সারি আপলোড হবে না"),
+        h("ul", { class: "small", style: { paddingLeft: "1.1rem", maxHeight: "9rem", overflow: "auto" } }, bads.slice(0, 60).flatMap((x) => x.errors.map((e) => h("li", {}, e)))),
+        h("button", { class: "btn btn-sm", type: "button", onclick: () => downloadFile("errors.csv", errorCsv(a.items), "text/csv;charset=utf-8") }, h("span", { html: icon("download") }), "ত্রুটিযুক্ত সারির CSV নামান")));
     }
+    const rows = h("tbody");
+    for (const it of a.items.slice(0, 150)) {
+      const lab = it.errors.length ? ["ত্রুটি", "bad"] : it.dup ? ["ডুপ্লিকেট", "bad"] : ACT_LABEL[it.act] || ["", ""];
+      const old = it.act === "update" && a.cx.existing.get(it.n);
+      rows.append(h("tr", {},
+        h("td", {}, bn(it.line)), h("td", {}, it.n != null ? bn(it.n) + (it.auto ? "*" : "") : "—"),
+        h("td", { style: { maxWidth: "26rem" } }, (it.q || "").slice(0, 110) || h("i", { class: "muted" }, "(শুধু ব্যাখ্যা)"),
+          old && old !== it.q ? h("div", { class: "small muted" }, "আগে: " + old.slice(0, 90)) : null,
+          it.flags.length ? h("div", { class: "small", style: { color: "var(--warn)" } }, it.flags.map((f) => FLAG_TEXT[f] || f).join("; ")) : null,
+          it.warnings.length ? h("div", { class: "small muted" }, it.warnings.map((w) => w.replace(/^সারি [০-৯]+: /, "")).join("; ")) : null),
+        h("td", {}, it.a >= 0 ? LETTERS[it.a] : "—"), h("td", {}, it.e ? "✓" : "—"), h("td", {}, h("span", { class: "chip " + lab[1] }, lab[0]))));
+    }
+    preview.append(h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" }, h("thead", {}, h("tr", {}, ["সারি", "ক্রম", "প্রশ্ন", "উত্তর", "ব্যাখ্যা", "অবস্থা"].map((x) => h("th", {}, x)))), rows)),
+      a.items.length > 150 ? h("p", { class: "muted small" }, `প্রথম ১৫০টি সারি দেখানো হলো। মোট ${bn(a.items.length)}টি।`) : null,
+      a.items.some((x) => x.auto) ? h("p", { class: "muted small" }, "* ক্রম ফাঁকা থাকায় নিজে থেকে বসানো হয়েছে।") : null);
   }
 
-  async function doImport(rows) {
-    const key = subjKey();
-    if (!(await confirmBox("প্রশ্ন যোগ করবেন?", bn(rows.length) + "টি প্রশ্ন " + subjectName(key) + " বিষয়ে যোগ হবে এবং ছাত্ররা সঙ্গে সঙ্গে দেখতে পাবে।", "যোগ করুন", "ফিরে যাই"))) return;
-    await loadSubject(key);
-    let n = Math.max(0, ...S.subjects[key].list.map((q) => q.n));
-    const items = {};
-    for (const r of rows) { n++; items[`${key}-${n}`] = { q: r.q, o: r.o, a: r.a, ...(r.e ? { e: r.e } : {}), added: true, k: key, n, verified: true }; }
+  async function post(job, seq, rows) {
+    let lastErr;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await ctx.call("/api/admin/import", { method: "POST", body: { batchId: job.batchId || undefined, key: job.key, seq, subject: job.subject, mode: job.mode, rows, rights: true, total: job.total, name: job.name, opts: job.opts } });
+      } catch (e) {
+        lastErr = e;
+        if (e.status && e.status < 500 && e.status !== 429) throw e; // a real "no" from the Worker is not retried
+        await sleep(800 * (attempt + 1));
+      }
+    }
+    throw lastErr;
+  }
+  async function run(job) {
+    st.running = true; sync(); bar.classList.remove("hide");
+    const parts = chunk(job.rows, 250);
+    const errors = []; let counts = null;
     try {
-      for (const part of chunk(Object.entries(items), 300)) await ctx.call("/api/admin/overrides/import", { method: "POST", body: { items: Object.fromEntries(part) } });
-    } catch (e) { return toast(ctx.errText(e), "err"); }
-    for (const [id, ov] of Object.entries(items)) { S.overrides[id] = ov; addAdminQuestion(id, ov); }
-    toast(bn(rows.length) + "টি প্রশ্ন যোগ হয়েছে");
-    preview.innerHTML = ""; preview.append(h("div", { class: "notice info" }, bn(rows.length) + "টি প্রশ্ন যোগ হয়েছে। ", h("button", { class: "btn btn-sm", type: "button", onclick: () => ctx.goto("questions", { status: "added" }) }, "যোগ করা প্রশ্ন দেখুন")));
-    fp.ta.value = ""; parsed = null;
+      for (let seq = 0; seq < parts.length; seq++) {
+        if (job.done.includes(seq)) continue;
+        status.textContent = `আপলোড হচ্ছে… ${bn(Math.min((seq + 1) * 250, job.rows.length))} / ${bn(job.rows.length)}`;
+        const r = await post(job, seq, parts[seq]);
+        job.batchId = r.batchId; job.done.push(seq); counts = r.counts; errors.push(...(r.errors || []));
+        jobWrite(job);
+        bar.firstChild.style.width = pct(job.done.length, parts.length) + "%";
+      }
+      jobWrite(null);
+      status.textContent = "";
+      await refreshAfterImport(job.subject);
+      done(counts || {}, errors, job);
+    } catch (e) {
+      status.textContent = "";
+      toast(ctx.errText(e), "err");
+      preview.prepend(h("p", { class: "notice" }, "আপলোড মাঝপথে থেমে গেছে। নিচের “আবার চালু করুন” বোতামে যেখানে থেমেছিল সেখান থেকে চলবে (কোনো প্রশ্ন দুইবার যোগ হবে না)।"));
+      showResume();
+    } finally { st.running = false; sync(); }
+  }
+  function done(c, errors, job) {
+    bar.classList.add("hide"); preview.innerHTML = "";
+    preview.append(h("div", { class: "panel ink" }, h("h3", {}, "আপলোড শেষ"),
+      h("p", {}, `নতুন প্রশ্ন ${bn(c.new || 0)}টি, আপডেট ${bn(c.update || 0)}টি, শুধু ব্যাখ্যা যোগ ${bn(c.expl || 0)}টি।` + (c.skipped ? ` বাদ ${bn(c.skipped)}টি।` : "") + (c.bad ? ` ত্রুটি ${bn(c.bad)}টি।` : "")),
+      errors.length ? h("ul", { class: "small" }, errors.slice(0, 20).map((e) => h("li", {}, `ক্রম ${bn(e.n || "?")}: সারিটি ঠিক নয়`))) : null,
+      h("p", { class: "muted small" }, "ভুল হয়ে থাকলে নিচের ইতিহাস থেকে “শেষ ব্যাচ বাতিল করুন” চাপুন।")));
+    fp.ta.value = ""; st.analysis = null; loadHistory();
+  }
+  async function start() {
+    const a = st.analysis;
+    if (!a || !a.payload.length) return;
+    if (st.mode === "replace" && !(await confirmBox("প্রতিস্থাপন করবেন?", "ফাইলে ফাঁকা রাখা ব্যাখ্যাও পুরনো ব্যাখ্যা মুছে দেবে। আপলোডের পরে শুধু শেষ ব্যাচটি বাতিল করা যায়।", "হ্যাঁ, করুন", "না", true))) return;
+    const job = { key: Math.random().toString(36).slice(2, 10) + Date.now().toString(36), subject: st.subject, mode: st.mode, name: st.name || "পেস্ট করা", total: a.payload.length, rows: a.payload, opts: { status: st.reviewed ? "reviewed" : "", reviewer: st.reviewed ? st.reviewer.trim() : "" }, done: [], batchId: 0 };
+    jobWrite(job);
+    await run(job);
+  }
+  function showResume() {
+    resumeBox.innerHTML = "";
+    const job = jobRead();
+    if (!job || st.running) return;
+    resumeBox.append(h("div", { class: "notice" }, h("b", {}, "অসমাপ্ত আপলোড আছে: "), `${subjectName(job.subject)} · ${bn(job.rows.length)}টি সারির মধ্যে ${bn(Math.min(job.rows.length, job.done.length * 250))}টি হয়েছে। `,
+      h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => run(job).then(showResume) }, "আবার চালু করুন"), " ",
+      h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => { jobWrite(null); showResume(); } }, "বাদ দিন")));
   }
 
-  /* one question by hand */
-  const mq = h("textarea", { rows: 3, placeholder: "প্রশ্ন", "aria-label": "প্রশ্ন" });
-  const mo = LETTERS.map((l) => h("input", { type: "text", placeholder: "অপশন " + l, "aria-label": "অপশন " + l }));
-  let mAns = 0;
-  const mr = LETTERS.map((l, i) => h("label", { class: "check" }, h("input", { type: "radio", name: "man-ans", checked: i === 0, onchange: () => (mAns = i) }), h("span", { class: "bubble" }, h("b", {}, l)), "সঠিক"));
-  const me = h("textarea", { rows: 2, placeholder: "ব্যাখ্যা (ঐচ্ছিক)", "aria-label": "ব্যাখ্যা" });
-  const mmsg = h("p", { class: "notice hide" });
-  const addOne = async () => {
-    mmsg.classList.add("hide");
-    const r = normalizeItem({ question: mq.value, options: mo.map((i) => i.value), answer: LETTERS[mAns], explanation: me.value });
-    if (r.error) { mmsg.textContent = r.error; mmsg.classList.remove("hide"); return; }
-    const key = subjKey();
-    await loadSubject(key);
-    if (markDuplicates([{ row: r.row }], S.subjects[key].list)[0].dup && !(await confirmBox("একই প্রশ্ন আগে আছে", "এই প্রশ্নের লেখা আগে থেকেই আছে। তবুও যোগ করবেন?", "যোগ করুন", "না"))) return;
-    const n = Math.max(0, ...S.subjects[key].list.map((q) => q.n)) + 1, id = `${key}-${n}`;
-    const ov = { q: r.row.q, o: r.row.o, a: r.row.a, ...(r.row.e ? { e: r.row.e } : {}), added: true, k: key, n, verified: true };
-    try { await ctx.call("/api/admin/override/" + id, { method: "PUT", body: ov }); } catch (e) { mmsg.textContent = ctx.errText(e); mmsg.classList.remove("hide"); return; }
-    S.overrides[id] = ov; addAdminQuestion(id, ov);
-    mq.value = ""; mo.forEach((i) => (i.value = "")); me.value = "";
-    toast("প্রশ্ন যোগ হয়েছে (" + id + ")");
-  };
+  async function loadHistory() {
+    history.innerHTML = "";
+    let r;
+    try { r = await ctx.call("/api/admin/import/history"); } catch { return; }
+    box.querySelector("#hist-panel").classList.toggle("hide", !r.items.length);
+    if (!r.items.length) return;
+    const lastLive = r.items.find((x) => !x.undone);
+    history.append(h("h3", {}, "আপলোডের ইতিহাস"), h("div", { class: "tbl-wrap" }, h("table", { class: "tbl" }, h("thead", {}, h("tr", {}, ["তারিখ", "বিষয়", "ফাইল", "ফলাফল", ""].map((x) => h("th", {}, x)))),
+      h("tbody", {}, r.items.map((b) => {
+        const c = (b.summary && b.summary.counts) || {};
+        return h("tr", {}, h("td", {}, fmtDate(b.created * 1000)), h("td", {}, subjectName(b.subject)), h("td", {}, b.name || "—"),
+          h("td", {}, b.undone ? h("span", { class: "chip" }, "বাতিল") : `নতুন ${bn(c.new || 0)}, আপডেট ${bn(c.update || 0)}, ব্যাখ্যা ${bn(c.expl || 0)}`),
+          h("td", {}, lastLive && b.id === lastLive.id ? h("button", { class: "btn btn-sm btn-danger", type: "button", onclick: async (e) => {
+            const btn = e.currentTarget;
+            if (!(await confirmBox("শেষ ব্যাচ বাতিল করবেন?", "এই আপলোডে যোগ হওয়া প্রশ্ন ও ব্যাখ্যা আগের অবস্থায় ফিরবে।", "বাতিল করুন", "না", true))) return;
+            btn.disabled = true;
+            try { await ctx.call(`/api/admin/import/${b.id}/undo`, { method: "POST" }); await refreshAfterImport(b.subject); toast("ব্যাচ বাতিল হয়েছে"); } catch (er) { toast(ctx.errText(er), "err"); }
+            loadHistory();
+          } }, "শেষ ব্যাচ বাতিল করুন") : null));
+      })))));
+  }
 
-  const sampleJson = () => downloadFile("questions-sample.json", JSON.stringify([
-    { question: "মানবদেহে রক্তের গ্রুপ আবিষ্কার করেন কে?", options: { "ক": "কার্ল ল্যান্ডস্টেইনার", "খ": "লুই পাস্তুর", "গ": "রবার্ট হুক", "ঘ": "জেমস ওয়াটসন" }, correctOption: "ক", explanation: "১৯০১ সালে কার্ল ল্যান্ডস্টেইনার ABO রক্তের গ্রুপ আবিষ্কার করেন।" },
-    { question: "Choose the correct spelling.", options: ["Recieve", "Receive", "Receeve", "Receve"], answer: "খ" },
-  ], null, 1));
-  const sampleCsv = () => downloadFile("questions-sample.csv", "\uFEFFquestion,ক,খ,গ,ঘ,answer,explanation\n\"পানির রাসায়নিক সংকেত কী?\",H2O,CO2,NaCl,O2,ক,\"দুটি হাইড্রোজেন ও একটি অক্সিজেন পরমাণু\"\n", "text/csv");
+  /* export a subject in the same template format, so it can be edited and uploaded again */
+  const expSel = h("select", { "aria-label": "বিষয়" }, keys.map((k) => h("option", { value: k }, subjectName(k))));
+  async function exportSubject(kind) {
+    await loadSubject(expSel.value);
+    let ex = {};
+    try { ex = (await ctx.call("/api/admin/bank/x/" + expSel.value)).items || {}; } catch { /* only the legacy explanations */ }
+    const list = S.subjects[expSel.value].list.filter((q) => !q.f.length || q.fixed || q.admin).map((q) => { const e = ex[q.n]; return { n: q.n, q: q.q, o: q.o, a: q.a, e: e ? e.t : q.e || "", ref: e ? e.r : "", st: e ? e.s : "" }; });
+    if (kind === "csv") downloadFile(expSel.value + "-questions.csv", toTemplateCsv(list), "text/csv;charset=utf-8");
+    else downloadFile(expSel.value + "-questions.json", JSON.stringify(list.map((x) => ({ serial: x.n, question: x.q, options: Object.fromEntries(x.o.map((t, i) => [LETTERS[i], t])), correctOption: LETTERS[x.a], explanation: x.e, reference: x.ref, status: x.st === "reviewed" ? "যাচাইকৃত" : x.e ? "খসড়া" : "" })), null, 2), "application/json");
+    toast(bn(list.length) + "টি প্রশ্ন নামানো হয়েছে");
+  }
 
-  box.append(h("div", { class: "cards2" },
-    h("div", { class: "panel" }, h("h3", {}, "ফাইল থেকে একসঙ্গে অনেক প্রশ্ন"),
-      h("p", { class: "muted small" }, "JSON বা CSV ফাইল দিন। প্রতিটি প্রশ্নে প্রশ্ন, চারটি অপশন ও সঠিক উত্তর (ক/খ/গ/ঘ বা A/B/C/D) থাকতে হবে, ব্যাখ্যা থাকলে ভালো। আগে পরীক্ষা করে দেখানো হবে, তারপর আপনি নিশ্চিত করলে যোগ হবে। আপনার আগের ফাইলের ফরম্যাটও (serial, question, options, correctOption) চলবে।"),
-      h("div", { class: "field" }, h("label", {}, "বিষয়"), subjSel), fp.ta,
-      h("div", { class: "row", style: { marginTop: "0.6rem" } }, fp.pickBtn, fp.file, h("button", { class: "btn btn-brand btn-sm", type: "button", onclick: check }, "পরীক্ষা করুন"),
-        h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: sampleJson }, "JSON নমুনা"), h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: sampleCsv }, "CSV নমুনা")),
-      preview),
-    h("div", { class: "panel" }, h("h3", {}, "একটি প্রশ্ন হাতে যোগ করুন"),
-      h("p", { class: "muted small" }, "উপরের বিষয়টিতেই যোগ হবে।"),
-      h("div", { class: "field" }, mq), mo.map((i) => h("div", { class: "field", style: { marginBottom: "0.4rem" } }, i)), h("div", { class: "checks", style: { margin: "0.6rem 0" } }, mr), h("div", { class: "field" }, me), mmsg,
-      h("button", { class: "btn btn-primary", type: "button", onclick: addOne }, h("span", { html: icon("plus") }), "প্রশ্ন যোগ করুন"))),
-    h("p", { class: "muted small", style: { marginTop: "1rem" } }, "যোগ করা প্রশ্ন ডেটাবেসে থাকে। স্থায়ীভাবে GitHub-এ রাখতে “ডেটা ও ব্যাকআপ” থেকে সংশোধিত ফাইল নামিয়ে data ফোল্ডারে বসান।"));
+  const help = h("details", { class: "panel" }, h("summary", {}, h("b", {}, "নিয়ম ও উদাহরণ দেখুন")),
+    h("ul", { class: "small", style: { paddingLeft: "1.1rem", lineHeight: 1.8 } },
+      h("li", {}, "একটি ফাইলেই প্রশ্ন, চারটি অপশন, সঠিক উত্তর, ব্যাখ্যা ও সূত্র থাকতে পারে। CSV বা JSON, দুটোই চলবে। কলামের ক্রম যেকোনো হতে পারে; বাংলা বা ইংরেজি হেডার চলে।"),
+      h("li", {}, "কলাম: serial (ক্রম, ফাঁকা রাখলে নিজে বসবে), question, option_ক … option_ঘ, correct (ক/খ/গ/ঘ), explanation, reference, status (খসড়া/যাচাইকৃত), free (হ্যাঁ/না: ফ্রি নমুনা)।"),
+      h("li", {}, "টেমপ্লেটের উদাহরণ সারিটি (ক্রম “উদাহরণ”) মুছে তারপর আপলোড করুন, নইলে সারিটি ত্রুটি দেখাবে।"),
+      h("li", {}, "বিদ্যমান ক্রমে শুধু ব্যাখ্যা দিলে (প্রশ্ন ফাঁকা) প্রশ্ন না ছুঁয়ে শুধু ব্যাখ্যা যোগ হয়। ব্যাখ্যা শুধু লেখা (HTML বাদ যায়), সর্বোচ্চ " + bn(LIMITS.explanation) + " অক্ষর। সূত্র না থাকলে সতর্কতা দেখাবে।"),
+      h("li", {}, "ব্যাখ্যা ফাঁকা থাকলে পুরনো ব্যাখ্যা মোছে না। মুছতে চাইলে “প্রতিস্থাপন” পদ্ধতি বেছে নিন।"),
+      h("li", {}, "একই প্রশ্ন আগে থাকলে ডুপ্লিকেট ধরে বাদ যায়। একাধিক প্রশ্নচিহ্ন, জোড়া লাগা অপশন ইত্যাদি সমস্যা থাকলে প্রশ্নটি যোগ হয় কিন্তু ঠিক না করা পর্যন্ত ছাত্রদের কাছে লুকানো থাকে।"),
+      h("li", {}, "একসঙ্গে সর্বোচ্চ " + bn(LIMITS.rows) + "টি সারি। বড় ফাইল নিজে থেকে ছোট ছোট অংশে যায়; নেট কেটে গেলে আবার চালু করা যায়।")));
+
+  box.append(
+    resumeBox,
+    h("div", { class: "panel" }, h("h3", {}, "এক ফাইলে প্রশ্ন ও ব্যাখ্যা আপলোড"),
+      h("p", { class: "muted small" }, "প্রথমে টেমপ্লেট নামান, ফাইল ভরে এখানে দিন। আপলোডের আগে নিচে পুরো হিসাব দেখতে পাবেন, কিছুই সঙ্গে সঙ্গে সাইটে যায় না।"),
+      h("div", { class: "row wrap", style: { gap: "0.5rem", marginBottom: "0.7rem" } },
+        h("button", { class: "btn btn-sm", type: "button", onclick: () => downloadFile("questions-template.csv", TEMPLATE_CSV, "text/csv;charset=utf-8") }, h("span", { html: icon("download") }), "CSV টেমপ্লেট ডাউনলোড"),
+        h("button", { class: "btn btn-sm", type: "button", onclick: () => downloadFile("questions-template.json", TEMPLATE_JSON, "application/json") }, h("span", { html: icon("download") }), "JSON টেমপ্লেট ডাউনলোড")),
+      help,
+      h("div", { class: "row", style: { margin: "0.8rem 0" } }, h("div", { class: "field" }, h("label", {}, "বিষয়"), subjSel), h("div", { class: "field grow" }, h("label", {}, "পদ্ধতি"), modeSel)),
+      fp.ta, h("div", { class: "row", style: { marginTop: "0.5rem" } }, fp.pickBtn, fp.file, h("button", { class: "btn btn-sm btn-ghost", type: "button", onclick: () => { fp.ta.value = ""; check(); } }, "মুছুন")),
+      preview,
+      h("div", { style: { marginTop: "0.8rem" } },
+        h("label", { class: "check" }, revIn, h("span", { class: "bubble" }, h("b", {}, "✓")), "এই ব্যাচের সব ব্যাখ্যা “বিশেষজ্ঞ যাচাইকৃত” চিহ্নিত করুন"), revName,
+        h("label", { class: "check", style: { marginTop: "0.6rem" } }, rightsIn, h("span", { class: "bubble" }, h("b", {}, "✓")), "এই প্রশ্ন ও ব্যাখ্যাগুলো আমার নিজের লেখা বা ব্যবহারের অনুমতি আছে")),
+      bar, status, h("div", { class: "row", style: { marginTop: "0.6rem" } }, go)),
+    h("div", { class: "panel" }, h("h3", {}, "বিষয়ের প্রশ্ন ও ব্যাখ্যা নামান"), h("p", { class: "muted small" }, "একই টেমপ্লেট ফরম্যাটে নামে, সম্পাদনা করে আবার আপলোড করা যায়।"),
+      h("div", { class: "row" }, expSel, h("button", { class: "btn btn-sm", type: "button", onclick: () => exportSubject("csv") }, "CSV"), h("button", { class: "btn btn-sm", type: "button", onclick: () => exportSubject("json") }, "JSON"))),
+    h("div", { class: "panel", id: "hist-panel" }, history));
+  await loadHistory(); showResume();
 }
 
 /* ======================================================================
-   ব্যাখ্যা: requests from students, bulk upload, export of questions without explanation
+   ব্যাখ্যা ব্যবস্থাপনা
    ====================================================================== */
 export async function explTab(box, ctx) {
   await loadAll();
-  let reqs = [];
-  try { const r = await ctx.call("/api/admin/reports?status=open"); reqs = r.items.filter((x) => x.reason === "need_explanation"); } catch {}
-  const byQ = new Map();
-  for (const r of reqs) byQ.set(r.qid, (byQ.get(r.qid) || []).concat(r));
-
-  const stat = subjectKeys().map((k) => { const l = S.subjects[k].list; const n = l.filter((q) => q.e).length; return h("div", { class: "sbar" }, h("span", {}, subjectName(k)), h("div", { class: "bar" }, h("i", { style: { width: pct(n, l.length) + "%" } })), h("span", { class: "small" }, bn(n) + "/" + bn(l.length))); });
-
-  async function saveMany(items) {
-    for (const part of chunk(Object.entries(items), 200)) await ctx.call("/api/admin/explanations", { method: "POST", body: { items: Object.fromEntries(part) } });
-    for (const [id, e] of Object.entries(items)) { S.overrides[id] = { ...(S.overrides[id] || {}), ...(e ? { e } : {}) }; if (!e) delete S.overrides[id].e; refreshOverride(id); }
+  const keys = subjectKeys();
+  let reqs = new Map();
+  try { const r = await ctx.call("/api/admin/reports?status=open"); for (const x of r.items.filter((x) => x.reason === "need_explanation")) reqs.set(x.qid, (reqs.get(x.qid) || []).concat(x)); } catch { /* reports are optional here */ }
+  const f = { subject: keys[0], status: "none", text: "", page: 0 };
+  let X = {}; const picked = new Set();
+  const PAGE = 10;
+  const subj = h("select", { "aria-label": "বিষয়" }, keys.map((k) => h("option", { value: k }, subjectName(k))));
+  const stat = h("select", { "aria-label": "অবস্থা" }, [["none", "ব্যাখ্যা নেই"], ["draft", "খসড়া"], ["reviewed", "যাচাইকৃত"], ["asked", "ছাত্ররা চেয়েছে"], ["free", "ফ্রি নমুনা"], ["all", "সব"]].map(([v, l]) => h("option", { value: v }, l)));
+  const search = h("input", { type: "search", placeholder: "শব্দ বা ক্রম", "aria-label": "খুঁজুন" });
+  const cover = h("div"), list = h("div"), pager = h("div", { class: "pager" }), count = h("p", { class: "muted small" });
+  const reviewer = h("input", { type: "text", placeholder: "যাচাইকারীর নাম", maxlength: 60 });
+  async function load() {
+    f.subject = subj.value; list.innerHTML = ""; list.append(h("div", { class: "skel" }));
+    try { X = (await ctx.call("/api/admin/bank/x/" + f.subject)).items || {}; } catch (e) { X = {}; toast(ctx.errText(e), "err"); }
+    picked.clear(); f.page = 0; draw();
   }
-
-  const reqBox = h("div");
-  if (!byQ.size) reqBox.append(h("p", { class: "muted" }, "এখন কোনো ছাত্র ব্যাখ্যা চায়নি।"));
-  for (const [qid, list] of byQ) {
-    const q = getQ(qid);
-    if (!q) continue;
-    const ta = h("textarea", { rows: 3, placeholder: "ব্যাখ্যা লিখুন", "aria-label": "ব্যাখ্যা" }); ta.value = q.e || "";
-    reqBox.append(h("div", { class: "panel", style: { marginBottom: "0.7rem" } },
-      h("div", { class: "row" }, h("b", {}, qid), h("span", { class: "chip bad" }, bn(list.length) + " জন চেয়েছে")),
-      h("p", { lang: q.lang, style: { fontFamily: "var(--font-paper)", margin: "0.4rem 0" } }, q.q), h("p", { class: "small" }, "সঠিক উত্তর: " + LETTERS[q.a] + ". " + q.o[q.a]), ta,
-      h("div", { class: "row", style: { marginTop: "0.5rem" } }, h("button", { class: "btn btn-sm btn-brand", type: "button", onclick: async (e) => {
-        if (!ta.value.trim()) return toast("ব্যাখ্যা লিখুন", "err");
-        e.currentTarget.disabled = true;
-        try { await saveMany({ [qid]: ta.value }); for (const r of list) await ctx.call("/api/admin/reports/" + r.id, { method: "PATCH", body: { status: "resolved" } }); } catch (er) { e.currentTarget.disabled = false; return toast(ctx.errText(er), "err"); }
-        toast("ব্যাখ্যা সংরক্ষিত"); ctx.goto("expl");
-      } }, "সংরক্ষণ"))));
+  const entry = (q) => { const e = X[q.n]; return e ? { t: e.t, r: e.r || "", s: e.s || "draft", rv: e.rv || "", f: !!e.f } : q.e ? { t: q.e, r: "", s: "", rv: "", f: false, legacy: true } : null; };
+  function drawCover() {
+    cover.innerHTML = "";
+    for (const k of keys) {
+      const l = S.subjects[k].list.filter((q) => !q.hidden && !q.f.length), info = (S.bank.x && S.bank.x[k]) || { n: 0, reviewed: 0 };
+      const have = k === f.subject ? l.filter((q) => entry(q)).length : Math.min(l.length, info.n || 0);
+      cover.append(h("div", { class: "sbar" }, h("span", {}, subjectName(k)), h("div", { class: "bar" }, h("i", { style: { width: pct(have, l.length) + "%" } })), h("span", { class: "muted small" }, bn(have) + "/" + bn(l.length) + (info.reviewed ? " (যাচাইকৃত " + bn(info.reviewed) + ")" : ""))));
+    }
   }
-
-  /* bulk upload */
-  const prev = h("div", { style: { marginTop: "0.8rem" } });
-  const fp = fileOrPaste("ব্যাখ্যার ফাইল", ".json,.csv,.tsv,.txt,application/json,text/csv", () => check());
-  let parsed = null;
-  function check() {
-    prev.innerHTML = "";
-    parsed = parseExplanationFile(fp.ta.value);
-    const ids = Object.keys(parsed.items), unknown = ids.filter((id) => !getQ(id));
-    prev.append(h("div", { class: "row" }, h("span", { class: "chip ok" }, "ঠিক " + bn(ids.length - unknown.length)), unknown.length ? h("span", { class: "chip warn" }, "অচেনা আইডি " + bn(unknown.length)) : null, parsed.errors.length ? h("span", { class: "chip bad" }, "ভুল " + bn(parsed.errors.length)) : null));
-    if (parsed.errors.length || unknown.length) prev.append(h("ul", { class: "small", style: { paddingLeft: "1.1rem" } }, parsed.errors.slice(0, 15).map((x) => h("li", {}, x)), unknown.slice(0, 15).map((x) => h("li", {}, x + ": এই আইডির প্রশ্ন নেই"))));
-    const good = ids.filter((id) => getQ(id));
-    if (good.length) prev.append(h("button", { class: "btn btn-primary", type: "button", onclick: async () => {
-      try { await saveMany(Object.fromEntries(good.map((id) => [id, parsed.items[id]]))); } catch (e) { return toast(ctx.errText(e), "err"); }
-      toast(bn(good.length) + "টি ব্যাখ্যা সংরক্ষিত"); fp.ta.value = ""; prev.innerHTML = ""; ctx.goto("expl");
-    } }, bn(good.length) + "টি ব্যাখ্যা সংরক্ষণ করুন"));
-  }
-
-  /* export questions without explanations */
-  const expSubj = h("select", { "aria-label": "বিষয়" }, keys().map((k) => h("option", { value: k }, subjectName(k))));
-  const expN = h("select", { "aria-label": "কতগুলো" }, [50, 100, 200, 500].map((n) => h("option", { value: n }, bn(n) + "টি")));
-  function keys() { return subjectKeys(); }
-  const exportMissing = () => {
-    const list = S.subjects[expSubj.value].list.filter((q) => !q.e && !q.hidden && !q.f.length).slice(0, Number(expN.value));
-    if (!list.length) return toast("এই বিষয়ে সব প্রশ্নেই ব্যাখ্যা আছে", "err");
-    downloadFile(expSubj.value + "-explanations-todo.json", JSON.stringify(list.map((q) => ({ id: q.id, question: q.q, options: q.o, correctAnswer: LETTERS[q.a] + ". " + q.o[q.a], explanation: "" })), null, 1));
-    toast(bn(list.length) + "টি প্রশ্ন নামানো হয়েছে");
+  const match = () => {
+    const needle = norm(f.text);
+    return S.subjects[f.subject].list.filter((q) => {
+      const e = entry(q);
+      const ok = f.status === "all" || (f.status === "none" && !e) || (f.status === "draft" && e && e.s !== "reviewed") || (f.status === "reviewed" && e && e.s === "reviewed") || (f.status === "asked" && reqs.has(q.id)) || (f.status === "free" && e && e.f);
+      return ok && (!needle || String(q.n) === needle || (q._s || "").includes(needle));
+    });
   };
-
-  box.append(h("div", { class: "cards2" },
-    h("div", { class: "panel" }, h("h3", {}, "ব্যাখ্যা আছে কতটুকু"), stat),
-    h("div", { class: "panel" }, h("h3", {}, "ছাত্রদের চাওয়া ব্যাখ্যা (" + bn(byQ.size) + "টি প্রশ্ন)"), h("p", { class: "muted small" }, "ছাত্ররা ভুল উত্তর দেওয়ার পর “ব্যাখ্যা চাই” চাপলে এখানে আসে। বেশি চাওয়া প্রশ্ন আগে লিখলে বেশি কাজে লাগে।"), reqBox),
-    h("div", { class: "panel" }, h("h3", {}, "ফাইল থেকে অনেক ব্যাখ্যা একসঙ্গে"),
-      h("p", { class: "muted small" }, "JSON এভাবে: {\"biology-12\": \"ব্যাখ্যা…\"} অথবা [{\"id\":\"biology-12\",\"explanation\":\"…\"}]। CSV হলে প্রথম কলামে আইডি, দ্বিতীয়টিতে ব্যাখ্যা।"), fp.ta, h("div", { class: "row", style: { marginTop: "0.6rem" } }, fp.pickBtn, fp.file, h("button", { class: "btn btn-brand btn-sm", type: "button", onclick: check }, "পরীক্ষা করুন")), prev),
-    h("div", { class: "panel" }, h("h3", {}, "ব্যাখ্যা ছাড়া প্রশ্ন নামান"), h("p", { class: "muted small" }, "প্রশ্নগুলো একটি ফাইলে নামিয়ে শিক্ষক বা সহকারীকে দিন। ব্যাখ্যা লিখে ফাইলটি উপরের অংশে আবার দিন। কোনো এআই দিয়ে লেখালে প্রকাশের আগে অবশ্যই শিক্ষক দিয়ে যাচাই করুন, কারণ এআই ভুল লিখতে পারে।"),
-      h("div", { class: "row" }, expSubj, expN, h("button", { class: "btn btn-sm", type: "button", onclick: exportMissing }, h("span", { html: icon("download") }), "নামান")))));
+  function draw() {
+    drawCover();
+    const cur = match(); const pages = Math.max(1, Math.ceil(cur.length / PAGE)); f.page = Math.min(f.page, pages - 1);
+    count.textContent = bn(cur.length) + "টি প্রশ্ন";
+    list.innerHTML = "";
+    for (const q of cur.slice(f.page * PAGE, f.page * PAGE + PAGE)) list.append(row(q));
+    pager.innerHTML = "";
+    if (pages > 1) pager.append(h("button", { class: "btn btn-sm", type: "button", disabled: f.page === 0, onclick: () => { f.page--; draw(); } }, "আগের"), h("span", {}, bn(f.page + 1) + " / " + bn(pages)), h("button", { class: "btn btn-sm", type: "button", disabled: f.page >= pages - 1, onclick: () => { f.page++; draw(); } }, "পরের"));
+  }
+  function row(q) {
+    const e = entry(q) || { t: "", r: "", s: "draft", rv: "", f: false };
+    const ta = h("textarea", { rows: 3, maxlength: LIMITS.explanation, placeholder: "ব্যাখ্যা লিখুন (শুধু লেখা)", "aria-label": "ব্যাখ্যা" }); ta.value = e.t;
+    const ref = h("input", { type: "text", maxlength: LIMITS.reference, placeholder: "সূত্র (যেমন: এনসিটিবি জীববিজ্ঞান ৯ম-১০ম, পৃ. ৪২)" }); ref.value = e.r;
+    const sel = h("select", {}, [["draft", "খসড়া"], ["reviewed", "যাচাইকৃত"]].map(([v, l]) => h("option", { value: v, selected: v === (e.s === "reviewed" ? "reviewed" : "draft") }, l)));
+    const free = h("input", { type: "checkbox", checked: e.f });
+    const pick = h("input", { type: "checkbox", checked: picked.has(q.n), "aria-label": "বাছাই", onchange: (ev) => { ev.target.checked ? picked.add(q.n) : picked.delete(q.n); } });
+    return h("div", { class: "panel", style: { marginBottom: "0.7rem" } },
+      h("div", { class: "row" }, e.t && !e.legacy ? pick : null, h("b", {}, q.id), reqs.has(q.id) ? h("span", { class: "chip bad" }, bn(reqs.get(q.id).length) + " জন চেয়েছে") : null, e.legacy ? h("span", { class: "chip warn" }, "পুরনো ব্যাখ্যা") : null),
+      h("p", { lang: q.lang, style: { fontFamily: "var(--font-paper)", margin: "0.4rem 0" } }, q.q), h("p", { class: "small" }, "সঠিক উত্তর: " + LETTERS[q.a] + ". " + q.o[q.a]), ta, ref,
+      h("div", { class: "row", style: { marginTop: "0.5rem" } }, sel, h("label", { class: "check" }, free, h("span", { class: "bubble" }, h("b", {}, "✓")), "ফ্রি নমুনা"),
+        h("button", { class: "btn btn-sm btn-brand", type: "button", onclick: async (ev) => {
+          const btn = ev.currentTarget; btn.disabled = true;
+          try {
+            await ctx.call(`/api/admin/expl/${f.subject}/${q.n}`, { method: "PUT", body: { t: ta.value, r: ref.value, s: sel.value, rv: sel.value === "reviewed" ? (reviewer.value || e.rv) : "", f: free.checked } });
+            if (ta.value.trim()) X[q.n] = { t: ta.value.trim(), r: ref.value, s: sel.value, rv: sel.value === "reviewed" ? (reviewer.value || e.rv) : "", f: free.checked ? 1 : 0 }; else delete X[q.n];
+            for (const r of reqs.get(q.id) || []) { try { await ctx.call("/api/admin/reports/" + r.id, { method: "PATCH", body: { status: "resolved" } }); } catch {} }
+            reqs.delete(q.id);
+            toast(ta.value.trim() ? "ব্যাখ্যা সংরক্ষিত" : "ব্যাখ্যা মুছে ফেলা হয়েছে"); await loadRemote(); S.xdone = new Set(); S.expl = {}; draw();
+          } catch (er) { toast(ctx.errText(er), "err"); btn.disabled = false; }
+        } }, "সংরক্ষণ")));
+  }
+  async function bulk(status) {
+    const ns = [...picked];
+    if (!ns.length) return toast("আগে প্রশ্ন বাছাই করুন", "err");
+    if (status === "reviewed" && !reviewer.value.trim()) return toast("যাচাইকারীর নাম লিখুন", "err");
+    try { for (const part of chunk(ns, 400)) await ctx.call("/api/admin/expl-bulk", { method: "POST", body: { subject: f.subject, ns: part, status, reviewer: reviewer.value.trim() } }); } catch (e) { return toast(ctx.errText(e), "err"); }
+    toast(bn(ns.length) + "টির অবস্থা বদলেছে"); await loadRemote(); S.xdone = new Set(); S.expl = {}; await load();
+  }
+  subj.onchange = load; stat.onchange = () => { f.status = stat.value; f.page = 0; draw(); };
+  let tt; search.oninput = () => { clearTimeout(tt); tt = setTimeout(() => { f.text = search.value; f.page = 0; draw(); }, 250); };
+  const selAll = () => { for (const q of match().slice(f.page * PAGE, f.page * PAGE + PAGE)) if (entry(q) && !entry(q).legacy) picked.add(q.n); draw(); };
+  box.append(
+    h("div", { class: "panel" }, h("h3", {}, "ব্যাখ্যা কতটুকু আছে"), cover, h("p", { class: "muted small" }, "ব্যাখ্যা প্রথমে “খসড়া” থাকে। নিজে দেখে বা বিশেষজ্ঞকে দিয়ে মিলিয়ে “যাচাইকৃত” করলে ছাত্ররা সেই ব্যাজ দেখবে।")),
+    h("div", { class: "row", style: { margin: "0.8rem 0" } }, subj, stat, h("div", { class: "grow" }, search)),
+    h("div", { class: "row wrap", style: { gap: "0.5rem", marginBottom: "0.6rem" } }, reviewer, h("button", { class: "btn btn-sm", type: "button", onclick: selAll }, "এই পাতার সব বাছাই"), h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: () => bulk("reviewed") }, "বাছাইগুলো যাচাইকৃত করুন"), h("button", { class: "btn btn-sm", type: "button", onclick: () => bulk("draft") }, "খসড়া করুন")),
+    count, list, pager);
+  await load();
 }
 
 /* ======================================================================

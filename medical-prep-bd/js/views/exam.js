@@ -1,6 +1,8 @@
 import { h, icon, bn, fmt, pct, fmtTime, fmtDuration, fmtDate, LETTERS, confetti, countUp, shuffle, toast, modal, confirmBox, copyText } from "../util.js";
-import { S, loadSubject, subjectKeys, subjectName, subjectStyle, pool, present, getQ, examPattern, loadAll } from "../data.js";
-import { stats, history, liveExam } from "../store.js";
+import { S, loadSubject, subjectKeys, subjectName, subjectStyle, pool, present, getQ, examPattern, loadAll, featureLocked } from "../data.js";
+import { premiumPrompt } from "./premium.js";
+import { stats, history, liveExam, store } from "../store.js";
+import { todayKey } from "../util.js";
 import { showInterstitial, adBox } from "../ads.js";
 import { ping } from "../data.js";
 import { questionBlock } from "../qcard.js";
@@ -19,6 +21,12 @@ export async function setup(root, _p, query) {
   const live = liveExam.get();
   root.append(h("h1", { style: { fontSize: "2rem" } }, t("টেস্ট")), h("p", { class: "muted" }, t("আসল পরীক্ষার মতো সময় ও নেগেটিভ মার্কিংসহ অভ্যাস করুন। প্রশ্ন ও অপশনের ক্রম প্রতিবার বদলে যায়।")));
   if (live) root.append(h("a", { class: "notice info", href: "#/exam", style: { display: "block", marginBottom: "1rem", textDecoration: "none" } }, t("একটি পরীক্ষা চলছিল: {title}। চালিয়ে যেতে ট্যাপ করুন।", { title: live.title })));
+
+  // free students: one model test a day and custom tests up to 25 questions (benefit "premiumTests")
+  const FREE_CUSTOM = 25;
+  const testsLocked = featureLocked("premiumTests");
+  const modelUsed = () => { const m = store.read("modeltests", {}); return m.d === todayKey() ? m.n : 0; };
+  const limitNote = testsLocked ? h("p", { class: "notice", style: { marginBottom: "0.8rem" } }, h("span", { html: icon("lock") }), " ", t("ফ্রিতে দিনে ১টি মডেল টেস্ট এবং কাস্টম টেস্টে সর্বোচ্চ {n}টি প্রশ্ন। প্রিমিয়ামে আনলিমিটেড।", { n: bn(FREE_CUSTOM) })) : null;
 
   /* model test */
   const modelCard = h("div", { class: "panel ink" },
@@ -61,14 +69,17 @@ export async function setup(root, _p, query) {
     h("div", {}, h("button", { class: "btn btn-primary", type: "button", onclick: () => {
       const picked = keys.filter((k) => chosen.has(k));
       if (!picked.length) return toast("কমপক্ষে একটি বিষয় বেছে নিন", "err");
+      if (testsLocked && Number(count.value) > FREE_CUSTOM) return premiumPrompt(t("ফ্রিতে কাস্টম টেস্টে সর্বোচ্চ {n}টি প্রশ্ন। বেশি প্রশ্নের টেস্ট প্রিমিয়ামে।", { n: bn(FREE_CUSTOM) }));
       const total = Number(count.value), each = Math.floor(total / picked.length);
       const parts = picked.map((k, i) => ({ key: k, count: each + (i < total - each * picked.length ? 1 : 0) }));
       startExam({ title: picked.length === 1 ? t("{picked} কাস্টম টেস্ট", { picked: subjectName(picked[0]) }) : t("কাস্টম টেস্ট"), kind: "custom", parts, minutes: Number(mins.value), negative: neg.checked ? P.negative : 0, markPer: P.markPerQuestion });
     } }, h("span", { html: icon("play") }), t("টেস্ট শুরু করুন"))));
 
+  if (limitNote) root.append(limitNote);
   root.append(h("div", { class: "cards2" }, modelCard, subjectCard, customCard));
 
   function startModel() {
+    if (testsLocked && modelUsed() >= 1) return premiumPrompt(t("আজকের ফ্রি মডেল টেস্ট শেষ। আনলিমিটেড টেস্ট প্রিমিয়ামে।"));
     const parts = keys.filter((k) => P.split[k]).map((k) => ({ key: k, count: P.split[k] }));
     startExam({ title: t("মডেল টেস্ট"), kind: "model", parts, minutes: P.minutes, negative: P.negative, markPer: P.markPerQuestion, pass: P.pass });
   }
@@ -97,6 +108,7 @@ async function doStart({ title, kind, parts, minutes, negative, markPer = 1, pas
     take.forEach((q) => items.push(present(q)));
   }
   if (!items.length) return toast("এই বিষয়ে এখন কোনো প্রশ্ন নেই", "err");
+  if (kind === "model") { const m = store.read("modeltests", {}); store.write("modeltests", { d: todayKey(), n: (m.d === todayKey() ? m.n : 0) + 1 }); }
   await showInterstitial(); // an ad, only when the admin switched ads on
   ping("exam_start");
   const durationSec = Math.round(minutes * 60 * Math.min(1, items.length / parts.reduce((a, p) => a + p.count, 0)));

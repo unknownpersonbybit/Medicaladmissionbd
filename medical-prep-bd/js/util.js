@@ -10,6 +10,16 @@ for (const m of ["append", "prepend"]) {
   Element.prototype[m] = function (...args) { return orig.apply(this, args.filter((x) => x != null && x !== false)); };
 }
 export const bn = (n) => String(n).replace(/\d/g, (d) => BN[d]);
+/** Bangla numbers with grouping, money as ৳, dates in Bangla (Intl "bn-BD") */
+const NF = new Intl.NumberFormat("bn-BD");
+export const numBn = (n) => NF.format(Number(n) || 0);
+export const money = (n) => "৳" + NF.format(Math.round(Number(n) || 0));
+const DF = new Intl.DateTimeFormat("bn-BD", { day: "numeric", month: "long", year: "numeric", timeZone: "Asia/Dhaka" });
+const DTF = new Intl.DateTimeFormat("bn-BD", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Asia/Dhaka" });
+/** unix seconds -> "২২ ডিসেম্বর ২০২৬" */
+export const dateBn = (sec) => (sec ? DF.format(new Date(sec * 1000)) : "");
+export const dateTimeBn = (sec) => (sec ? DTF.format(new Date(sec * 1000)) : "");
+export const daysLeft = (sec) => Math.max(0, Math.ceil((sec * 1000 - Date.now()) / 86400000));
 export const fmt = (n, dec = 0) => bn(Number(n).toFixed(dec).replace(/\.0+$/, "").replace(/(\.\d*?)0+$/, "$1"));
 export const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 export const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
@@ -128,6 +138,12 @@ const P = {
   type: '<path d="M4 7V5h16v2M9 19h6M12 5v14"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 018 0v3M12 15v2"/>',
+  layers: '<path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5M3 17.5l9 5 9-5"/>',
+  crown: '<path d="M3 8l4.5 4L12 5l4.5 7L21 8l-2 11H5z"/>',
+  logout: '<path d="M10 4H5a1 1 0 00-1 1v14a1 1 0 001 1h5M15 8l4 4-4 4M19 12H9"/>',
+  wallet: '<path d="M4 7a2 2 0 012-2h12v4M4 7v11a2 2 0 002 2h14V9H6a2 2 0 01-2-2z"/><circle cx="16.5" cy="14.5" r="1"/>',
+  tag: '<path d="M3 12V4h8l10 10-8 8z"/><circle cx="7.5" cy="8.5" r="1"/>',
   share: '<circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.9l7.6-3.8M8.2 13.1l7.6 3.8"/>',
 };
 export const icon = (name, extra = "") =>

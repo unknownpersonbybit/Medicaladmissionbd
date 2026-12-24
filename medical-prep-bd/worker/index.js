@@ -15,7 +15,14 @@
  *   ALLOWED_ORIGIN  e.g. "https://yourname.github.io" (comma separated). Default "*".
  */
 
-const TOKEN_TTL = 12 * 60 * 60; // 12 hours
+import {
+  HttpError, json, now, safeParse, readJson, corsHeaders, ipHash, safeEqual, signAdmin, adminFromRequest, allSettings, getVersion, bumpVersion,
+  audit, sha1, b64urlDecode, setBoot, BOOT,
+} from "./lib.js";
+import { serveChunk, bankManifest, importRows, undoBatch, adminBankAll, saveExplanation, bulkExplanationStatus, importHistory } from "./bank.js";
+import { googleLogin, removeDeviceWithTicket, me, removeDevice, checkCoupon, createOrder, myOrders, syncGet, syncPut, adminGoogle, adminPremium } from "./premium.js";
+import { cleanJsonSetting, JSON_SETTING_KEYS } from "./validate.js";
+
 const SETTING_LIMITS = {
   brandName: 60, tagline: 160, logo: 360000, devName: 60, devBio: 500, devPhoto: 360000,
   telegram: 200, facebook: 200, youtube: 200, announcement: 400, announcementOn: 5,
@@ -26,40 +33,41 @@ const SETTING_LIMITS = {
   examDateLabel: 80, // e.g. "মেডিকেল ভর্তি পরীক্ষা"
   eventsOn: 5,       // "true" = count anonymous usage events
   siteNotice: 600,   // optional extra notice shown on the home page
+  // ---- login and Premium ----
+  loginOn: 5, premiumOn: 5, googleClientId: 200, deviceLimit: 3, syncFree: 5, alertOn: 5, onboardOn: 5,
+  supportPhone: 30, supportPhoto: 200, orderHours: 40,
+  plans: 20000, methods: 30000, benefits: 8000, faq: 12000, free: 4000, pages: 60000, payMessages: 1500,
 };
 const EVENT_NAMES = new Set(["visit", "exam_start", "exam_done", "practice", "ad_view"]);
 const IMG_KEYS = new Set(["logo", "devPhoto"]);
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const cors = corsHeaders(request, env);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     try {
-      const res = await route(request, env, url);
+      const res = await route(request, env, url, ctx);
       for (const [k, v] of Object.entries(cors)) res.headers.set(k, v);
       return res;
     } catch (err) {
       const status = err instanceof HttpError ? err.status : 500;
       const msg = err instanceof HttpError ? err.message : "server_error";
       if (!(err instanceof HttpError)) console.error(err);
-      return json({ error: msg }, status, cors);
+      return json({ error: msg, ...(err instanceof HttpError && err.extra ? err.extra : {}) }, status, cors);
     }
   },
 };
 
-class HttpError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
-}
-
 /* ----------------------------- routing ----------------------------- */
-async function route(request, env, url) {
+async function route(request, env, url, ctx) {
   const path = url.pathname.replace(/\/+$/, "");
   const m = request.method;
 
   if (path === "/api/health") return json({ ok: true });
 
   // ---------- public ----------
+  if (path === "/api/bootstrap" && m === "GET") return bootstrap(request, env);
   if (path === "/api/public" && m === "GET") {
     const settings = await allSettings(env);
     const version = await getVersion(env);
@@ -76,11 +84,30 @@ async function route(request, env, url) {
   if (path === "/api/report" && m === "POST") return submitReport(request, env);
   if (path === "/api/ping" && m === "POST") return ping(request, env);
   if (path === "/api/login" && m === "POST") return login(request, env);
+  if (path === "/api/login/google" && m === "POST") return adminGoogle(request, env);
+  let pm;
+  if ((pm = path.match(/^\/api\/bank\/([qx])\/([a-z0-9_]{2,20})\/(\d{1,4})$/i)) && m === "GET") return serveChunk(request, env, pm[1], pm[2], pm[3], url);
+  if ((pm = path.match(/^\/api\/asset\/([a-f0-9]{8,16})$/)) && m === "GET") return serveAsset(env, pm[1]);
+  // students
+  if (path === "/api/auth/google" && m === "POST") return googleLogin(request, env);
+  if (path === "/api/auth/device-remove" && m === "POST") return removeDeviceWithTicket(request, env);
+  if (path === "/api/me" && (m === "GET" || m === "DELETE")) return me(request, env, m);
+  if ((pm = path.match(/^\/api\/devices\/([A-Za-z0-9_-]{8,40})$/)) && m === "DELETE") return removeDevice(request, env, pm[1]);
+  if (path === "/api/orders" && m === "POST") return createOrder(request, env, ctx);
+  if (path === "/api/orders" && m === "GET") return myOrders(request, env);
+  if (path === "/api/coupon/check" && m === "POST") return checkCoupon(request, env);
+  if (path === "/api/sync" && m === "GET") return syncGet(request, env);
+  if (path === "/api/sync" && m === "PUT") return syncPut(request, env);
 
   // ---------- admin ----------
   if (path.startsWith("/api/admin/")) {
-    await requireAdmin(request, env);
+    const adminClaims = await adminFromRequest(request, env);
+    const actor = adminClaims.email || "অ্যাডমিন";
     const rest = path.slice("/api/admin/".length);
+    const handled = await adminPremium(request, env, rest, m, url, actor);
+    if (handled) return handled;
+    const extra = await adminBank(request, env, rest, m, url, actor);
+    if (extra) return extra;
 
     if (rest === "stats" && m === "GET") {
       const o = await env.DB.prepare("SELECT COUNT(*) c FROM overrides").first();
@@ -167,7 +194,8 @@ async function route(request, env, url) {
       const stmts = [];
       for (const [k, v] of Object.entries(body || {})) {
         if (!(k in SETTING_LIMITS)) continue;
-        const val = v == null ? "" : String(v);
+        let val = v == null ? "" : String(v);
+        if (JSON_SETTING_KEYS.includes(k)) val = cleanJsonSetting(k, val);
         if (val.length > SETTING_LIMITS[k]) throw new HttpError(413, `${k}_too_large`);
         if (IMG_KEYS.has(k) && val && !/^data:image\/(png|jpeg|webp|svg\+xml);base64,/.test(val)) {
           throw new HttpError(400, `${k}_must_be_image`);
@@ -178,7 +206,7 @@ async function route(request, env, url) {
           ).bind(k, val, now())
         );
       }
-      if (stmts.length) { await env.DB.batch(stmts); await bumpVersion(env); }
+      if (stmts.length) { await env.DB.batch(stmts); await bumpVersion(env); await audit(env, actor, "settings", "", Object.keys(body).filter((k) => k in SETTING_LIMITS).join(",")); }
       return json({ ok: true, saved: stmts.length });
     }
     if (rest === "reports" && m === "GET") {
@@ -259,21 +287,50 @@ async function login(request, env) {
     await env.DB.prepare("INSERT INTO hits(kind,ip,ts) VALUES('login_fail',?,?)").bind(ip, now()).run();
     throw new HttpError(401, "wrong_password");
   }
-  const exp = now() + TOKEN_TTL;
-  const payload = b64url(new TextEncoder().encode(JSON.stringify({ exp })));
-  const sig = await hmac(env.TOKEN_SECRET, payload);
-  return json({ token: `${payload}.${sig}`, exp });
+  return json(await signAdmin(env));
 }
 
-async function requireAdmin(request, env) {
-  const h = request.headers.get("Authorization") || "";
-  const token = h.startsWith("Bearer ") ? h.slice(7) : "";
-  const [payload, sig] = token.split(".");
-  if (!payload || !sig || !env.TOKEN_SECRET) throw new HttpError(401, "unauthorized");
-  const expected = await hmac(env.TOKEN_SECRET, payload);
-  if (!(await safeEqual(sig, expected, env.TOKEN_SECRET))) throw new HttpError(401, "unauthorized");
-  const data = safeParse(new TextDecoder().decode(b64urlDecode(payload)), null);
-  if (!data || data.exp < now()) throw new HttpError(401, "token_expired");
+/** ONE call for everything the site needs to start: settings (ads, texts, plans, payment methods, benefits, free limit ...) and the bank manifest. */
+async function bootstrap(request, env) {
+  const fresh = BOOT && Date.now() - BOOT.at < 60_000;
+  if (!fresh) {
+    const version = await getVersion(env);
+    const [settings, bank] = await Promise.all([allSettings(env), bankManifest(env)]);
+    setBoot({ at: Date.now(), etag: `"b${version}"`, body: JSON.stringify({ version, settings, bank }) });
+  }
+  const b = BOOT;
+  const headers = { "Cache-Control": "public, max-age=300", ETag: b.etag };
+  if (request.headers.get("If-None-Match") === b.etag) return new Response(null, { status: 304, headers });
+  return new Response(b.body, { status: 200, headers: { ...headers, "Content-Type": "application/json; charset=utf-8" } });
+}
+
+async function serveAsset(env, id) {
+  const r = await env.DB.prepare("SELECT mime, data FROM assets WHERE id=?").bind(id).first();
+  if (!r) throw new HttpError(404, "not_found");
+  return new Response(b64urlDecode(r.data.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")), { headers: { "Content-Type": r.mime, "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff" } });
+}
+
+/** admin: question bank (explanations, import), images */
+async function adminBank(request, env, rest, m, url, actor) {
+  let mm;
+  if (rest === "asset" && m === "POST") {
+    const body = await readJson(request, 400_000);
+    const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(String(body.data || ""));
+    if (!match || match[2].length > 260_000) throw new HttpError(400, "image_invalid");
+    const id = await sha1(match[2]);
+    await env.DB.prepare("INSERT OR REPLACE INTO assets(id,mime,data,created) VALUES(?,?,?,?)").bind(id, match[1], match[2], now()).run();
+    return json({ url: "/api/asset/" + id });
+  }
+  if (rest === "import" && m === "POST") return json(await importRows(env, await readJson(request, 1_500_000), actor));
+  if (rest === "import/history" && m === "GET") return json(await importHistory(env));
+  if ((mm = rest.match(/^import\/(\d+)\/undo$/)) && m === "POST") return json(await undoBatch(env, Number(mm[1]), actor));
+  if ((mm = rest.match(/^bank\/([qx])\/([a-z0-9_]{2,20})$/i)) && m === "GET") return json(await adminBankAll(env, mm[1], mm[2]));
+  if ((mm = rest.match(/^expl\/([a-z0-9_]{2,20})\/(\d{1,7})$/i)) && m === "PUT") return json(await saveExplanation(env, mm[1], Number(mm[2]), await readJson(request, 20000), actor));
+  if (rest === "expl-bulk" && m === "POST") {
+    const b = await readJson(request, 20000);
+    return json(await bulkExplanationStatus(env, String(b.subject || ""), b.ns, b.status, b.reviewer, actor));
+  }
+  return null;
 }
 
 /* ----------------------------- helpers ----------------------------- */
@@ -310,6 +367,7 @@ function cleanOverride(id, v) {
     if (out.q == null || out.o == null || out.a == null) throw new HttpError(400, "added_needs_full_question");
     out.added = true; out.k = String(v.k); out.n = n;
   }
+  if (v.free) out.free = true;
   if (v.hidden) out.hidden = true;
   if (v.verified) out.verified = true;
   return out;
@@ -319,73 +377,4 @@ function upsertOverride(env, id, data, note) {
   return env.DB.prepare(
     "INSERT INTO overrides(id,data,note,updated_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, note=excluded.note, updated_at=excluded.updated_at"
   ).bind(id, JSON.stringify(data), String(note).slice(0, 300), now());
-}
-
-async function allSettings(env) {
-  const { results } = await env.DB.prepare("SELECT key, value FROM settings WHERE key != 'version'").all();
-  const out = {};
-  for (const r of results) out[r.key] = r.value;
-  return out;
-}
-async function getVersion(env) {
-  const r = await env.DB.prepare("SELECT value FROM settings WHERE key='version'").first();
-  return r ? Number(r.value) : 0;
-}
-async function bumpVersion(env) {
-  await env.DB.prepare(
-    "INSERT INTO settings(key,value,updated_at) VALUES('version','1',?) ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1, updated_at=excluded.updated_at"
-  ).bind(now()).run();
-}
-
-const now = () => Math.floor(Date.now() / 1000);
-const safeParse = (s, d) => { try { return JSON.parse(s); } catch { return d; } };
-async function readJson(request) {
-  const len = Number(request.headers.get("content-length") || 0);
-  if (len > 2_000_000) throw new HttpError(413, "too_large");
-  try { return await request.json(); } catch { throw new HttpError(400, "bad_json"); }
-}
-function json(data, status = 200, extra = {}) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { "Content-Type": "application/json; charset=utf-8", ...extra },
-  });
-}
-function corsHeaders(request, env) {
-  const allowed = (env.ALLOWED_ORIGIN || "*").split(",").map((s) => s.trim());
-  const origin = request.headers.get("Origin") || "";
-  const allow = allowed.includes("*") ? "*" : allowed.includes(origin) ? origin : allowed[0];
-  return {
-    "Access-Control-Allow-Origin": allow,
-    "Access-Control-Allow-Methods": "GET,POST,PUT,PATCH,DELETE,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    "Access-Control-Max-Age": "86400",
-    Vary: "Origin",
-  };
-}
-async function ipHash(request, env) {
-  const ip = request.headers.get("CF-Connecting-IP") || "0.0.0.0";
-  return (await hmac(env.TOKEN_SECRET || "salt", ip)).slice(0, 24);
-}
-async function hmac(secret, msg) {
-  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(msg));
-  return b64url(new Uint8Array(sig));
-}
-async function safeEqual(a, b, secret) {
-  // compare HMACs of both values so the check is constant-time regardless of length
-  const [x, y] = await Promise.all([hmac(secret || "k", a), hmac(secret || "k", b)]);
-  let diff = x.length ^ y.length;
-  for (let i = 0; i < Math.min(x.length, y.length); i++) diff |= x.charCodeAt(i) ^ y.charCodeAt(i);
-  return diff === 0;
-}
-function b64url(bytes) {
-  let s = "";
-  for (const b of bytes) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-function b64urlDecode(str) {
-  str = str.replace(/-/g, "+").replace(/_/g, "/");
-  while (str.length % 4) str += "=";
-  const bin = atob(str);
-  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
 }

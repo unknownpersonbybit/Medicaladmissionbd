@@ -12,8 +12,10 @@ function read(key, def) {
   cache[key] = v;
   return v;
 }
+export const hooks = { write: null }; // js/sync.js listens here to know when progress changed
 function write(key, val) {
   cache[key] = val;
+  if (hooks.write) { try { hooks.write(key); } catch {} }
   try { localStorage.setItem(PREFIX + key, JSON.stringify(val)); } catch { mem[key] = val; }
 }
 export const store = { read, write };

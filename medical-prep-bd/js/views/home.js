@@ -1,5 +1,6 @@
 import { h, icon, bn, fmt, pct, countUp, rngFrom, todayKey } from "../util.js";
-import { S, counts, subjectKeys, subjectName, subjectStyle, loadSubject, pool, setsOf, brand, suspectPolicy, setting } from "../data.js";
+import { S, counts, subjectKeys, subjectName, subjectStyle, loadSubject, pool, setsInfo, baseVisible, lockedCount, gateOn, premiumOn, totalCounts, brand, suspectPolicy, setting } from "../data.js";
+import { premiumStrip } from "./premium.js";
 import { stats, days, bookmarks, mistakes, liveExam, prefs } from "../store.js";
 import { CONFIG } from "../config.js";
 import { questionBlock } from "../qcard.js";
@@ -30,16 +31,18 @@ function subjectRow(key) {
   const st = subjectStyle(key);
   const [done, total] = progressOf(key);
   const c = counts().per[key];
+  const all = S.subjects[key].meta.clean;
+  const meta = gateOn() ? t("ফ্রি {c}টি | প্রিমিয়ামসহ {all}টি", { c: bn(c), all: bn(all) }) : (done ? t("{c}টি প্রশ্ন | অনুশীলন হয়েছে {done}টি", { c: bn(c), done: bn(done) }) : t("{c}টি প্রশ্ন", { c: bn(c) }));
   return h("a", { class: "srow", href: "#/s/" + key, style: { "--c": st.color } },
     subjectBadge(key),
-    h("div", {}, h("h3", {}, subjectName(key)), h("div", { class: "meta" }, (done ? t("{c}টি প্রশ্ন | অনুশীলন হয়েছে {done}টি", { c: bn(c), done: bn(done) }) : t("{c}টি প্রশ্ন", { c: bn(c) }))), h("div", { class: "bar" }, h("i", { style: { width: pct(done, total) + "%" } }))),
+    h("div", {}, h("h3", {}, subjectName(key), gateOn() && c < all ? h("span", { class: "lockmini", html: icon("lock") }) : null), h("div", { class: "meta" }, meta), h("div", { class: "bar" }, h("i", { style: { width: pct(done, total) + "%" } }))),
     h("span", { class: "chev", html: icon("chev") }));
 }
 
 /* ---------------- home ---------------- */
 export async function home(root) {
   const b = brand();
-  const c = counts();
+  const c = { total: totalCounts() };
   const live = liveExam.get();
 
   const numEl = h("b", {}, "০");
@@ -61,6 +64,7 @@ export async function home(root) {
           h("div", { class: "stat" }, h("b", {}, bn(subjectKeys().length)), h("span", {}, t("বিষয়"))),
           h("div", { class: "stat" }, h("b", {}, t("বিনামূল্যে")), h("span", {}, t("লগইন লাগে না"))))),
       tryBox),
+    premiumStrip(),
     planSection(dueN, st),
     h("section", { class: "section" },
       h("h2", {}, t("বিষয়সমূহ"), h("a", { class: "link", href: "#/subjects" }, t("সব দেখুন"))),
@@ -149,9 +153,10 @@ export async function subject(root, [key], query) {
   root.append(h("div", { class: "row", style: { marginBottom: "0.8rem" } }, subjectBadge(key, 56), h("div", {}, h("h1", { style: { fontSize: "2rem", margin: 0 } }, subjectName(key)), h("span", { class: "muted" }, t("লোড হচ্ছে...")))), skel);
   await loadSubject(key);
   const all = S.subjects[key].list;
-  const sets = setsOf(key, "learn");
+  const sets = setsInfo(key, "learn");
   const visibleCount = pool(key, "test").length;
-  const hidden = all.length - pool(key, "learn").length;
+  const lockedN = lockedCount(key, "learn");
+  const hidden = all.length - all.filter((q) => baseVisible(q, "learn")).length;
   const sts = stats.all();
   const info = sets.map((s) => {
     const done = s.items.filter((q) => sts[q.id]).length;
@@ -159,7 +164,8 @@ export async function subject(root, [key], query) {
     const right = s.items.filter((q) => sts[q.id] && sts[q.id].ok === 1).length;
     return { s, done, wrong, right, p: pct(done, s.items.length) };
   });
-  const nextSet = info.find((x) => x.p < 100) || info[0];
+  const open = info.filter((x) => x.s.items.length);
+  const nextSet = open.find((x) => x.p < 100) || open[0];
   let filter = ["all", "new", "going", "done", "wrong"].includes(query.f) ? query.f : "all";
   const grid = h("div", { class: "sets", style: { "--c": st.color } });
   const chipBox = h("div", { class: "row filters" });
@@ -176,13 +182,17 @@ export async function subject(root, [key], query) {
     grid.innerHTML = "";
     const shown = info.filter(keep);
     shown.forEach(({ s, done, wrong, p }) => {
+      if (!s.items.length) { // every question of this set is Premium
+        grid.append(h("a", { class: "set locked", href: "#/premium", style: { "--c": st.color }, "aria-label": t("সেট {n}, প্রিমিয়ামে খোলে", { n: bn(s.n) }) }, h("span", { class: "ring" }, h("b", {}, bn(s.n))), h("small", {}, h("span", { class: "lk", html: icon("lock") }), t("প্রিমিয়াম"))));
+        return;
+      }
       grid.append(h("a", { class: "set" + (p === 100 ? " done" : ""), href: `#/study/${key}/${s.n}`, style: { "--p": p, "--c": st.color }, "aria-label": t("সেট {n}, {p} শতাংশ সম্পন্ন", { n: bn(s.n), p: bn(p) }) },
-        h("span", { class: "ring" }, h("b", {}, bn(s.n))), h("small", {}, t("{length}টি", { length: bn(s.items.length) })), wrong ? h("small", { class: "wrongn" }, t("ভুল {n}", { n: bn(wrong) })) : null));
+        h("span", { class: "ring" }, h("b", {}, bn(s.n))), h("small", {}, t("{length}টি", { length: bn(s.items.length) })), s.locked ? h("small", { class: "lockn" }, h("span", { class: "lk", html: icon("lock") }), "+" + bn(s.locked)) : null, wrong ? h("small", { class: "wrongn" }, t("ভুল {n}", { n: bn(wrong) })) : null));
     });
     if (!shown.length) grid.append(h("p", { class: "muted" }, t("এই তালিকায় কোনো সেট নেই।")));
   }
   const jump = h("input", { type: "number", min: 1, max: sets.length ? sets[sets.length - 1].n : 1, placeholder: t("সেট নং"), "aria-label": t("সেট নম্বরে যান"), class: "jump" });
-  const jumpForm = h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); const n = Number(jump.value); if (sets.some((x) => x.n === n)) location.hash = `#/study/${key}/${n}`; else jump.setCustomValidity(" "); } }, jump, h("button", { class: "btn btn-sm", type: "submit" }, t("যান")));
+  const jumpForm = h("form", { class: "row", onsubmit: (e) => { e.preventDefault(); const n = Number(jump.value); if (open.some((x) => x.s.n === n)) location.hash = `#/study/${key}/${n}`; else jump.setCustomValidity(" "); } }, jump, h("button", { class: "btn btn-sm", type: "submit" }, t("যান")));
   jump.addEventListener("input", () => jump.setCustomValidity(""));
   const totalDone = info.reduce((a, x) => a + x.done, 0), totalQ = info.reduce((a, x) => a + x.s.items.length, 0);
   root.innerHTML = "";
@@ -195,6 +205,7 @@ export async function subject(root, [key], query) {
       nextSet ? h("a", { class: "btn btn-primary", href: `#/study/${key}/${nextSet.s.n}` }, h("span", { html: icon("play") }), totalDone ? t("পরের সেট ({n})", { n: bn(nextSet.s.n) }) : t("শুরু করুন")) : null,
       h("a", { class: "btn", href: "#/tests?subject=" + key }, h("span", { html: icon("test") }), t("এই বিষয়ের টেস্ট")),
       h("a", { class: "btn", href: `#/study/${key}/${sets.length ? sets[Math.floor(Math.random() * sets.length)].n : 1}?mode=practice` }, h("span", { html: icon("bolt") }), t("এলোমেলো সেটে অনুশীলন"))),
+    lockedN > 0 && premiumOn() ? h("a", { class: "notice premium-note", href: "#/premium", style: { display: "flex", marginBottom: "1.2rem", textDecoration: "none" } }, h("span", { html: icon("lock") }), h("span", {}, t("প্রিমিয়ামে আরও {n}টি প্রশ্ন আছে। দেখতে এখানে ট্যাপ করুন।", { n: bn(lockedN) }))) : null,
     hidden > 0 && suspectPolicy() === "hide" ? h("p", { class: "notice", style: { marginBottom: "1.2rem" } }, t("যাচাইয়ের কাজ চলছে। এই বিষয়ের {hidden}টি প্রশ্ন সাময়িকভাবে লুকানো আছে।", { hidden: bn(hidden) })) : null,
     h("div", { class: "row between" }, h("h2", { style: { margin: 0 } }, t("সেট বেছে নিন")), jumpForm),
     h("p", { class: "muted small" }, t("প্রতি সেটে সর্বোচ্চ {n}টি প্রশ্ন। বৃত্ত যত ভরবে, অনুশীলন তত এগোবে।", { n: bn(CONFIG.SET_SIZE) })),

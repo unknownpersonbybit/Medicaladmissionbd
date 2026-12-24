@@ -8,6 +8,9 @@ import * as study from "./views/study.js";
 import * as exam from "./views/exam.js";
 import * as me from "./views/me.js";
 import * as rev from "./views/review.js";
+import * as prem from "./views/premium.js";
+import { startAuth } from "./auth.js";
+import { premiumOn, loginOn } from "./data.js";
 import { t } from "./texts.js";
 
 const view = $("#view");
@@ -32,6 +35,9 @@ const routes = () => [
   [/^\/contact$/, me.contact, t("যোগাযোগ")],
   [/^\/settings$/, me.settings, t("সেটিংস")],
   [/^\/search$/, me.search, t("খুঁজুন")],
+  [/^\/premium$/, prem.premium, t("প্রিমিয়াম")],
+  [/^\/account$/, prem.accountPage, t("আমার অ্যাকাউন্ট")],
+  [/^\/p\/(terms|refund|privacy|advertise)$/, prem.textPage, t("তথ্য")],
   [/^\/admin$/, () => import("./views/admin.js").then((m) => m.admin), t("অ্যাডমিন"), true],
 ];
 
@@ -123,7 +129,7 @@ function renderShell() {
     h("div", { class: "row" }, h("strong", {}, b.name), h("span", { class: "muted" }, b.tagline)),
     h("div", { class: "row" },
       h("a", { class: "dev-pill rip", href: dev.telegram, target: "_blank", rel: "noopener noreferrer" }, h("img", { src: dev.photo, alt: "", width: 28, height: 28, onerror: fallbackImg("assets/developer.svg") }), h("span", {}, t("ডেভেলপার: {name}", { name: dev.name }))),
-      h("a", { href: "#/contact" }, t("যোগাযোগ ও ভুল রিপোর্ট")), h("a", { href: "#/settings" }, t("সেটিংস")), h("a", { href: "#/admin", class: "muted" }, t("অ্যাডমিন"))),
+      h("a", { href: "#/contact" }, t("যোগাযোগ ও ভুল রিপোর্ট")), h("a", { href: "#/settings" }, t("সেটিংস")), premiumOn() ? h("a", { href: "#/premium" }, t("প্রিমিয়াম")) : null, loginOn() ? h("a", { href: "#/account" }, t("আমার অ্যাকাউন্ট")) : null, h("a", { href: "#/admin", class: "muted" }, t("অ্যাডমিন"))),
     h("p", { class: "muted small", style: { margin: 0 } }, setting("footerNote", t("এই সাইটের প্রশ্ন ও উত্তর অনুশীলনের জন্য। কোনো ভুল পেলে ডেভেলপারকে জানান। চূড়ান্ত প্রস্তুতির আগে পাঠ্যবইয়ের সঙ্গে মিলিয়ে নিন।"))));
 
   const ban = $("#banner");
@@ -143,6 +149,8 @@ function markNav(path) {
 }
 function openMore() {
   const items = [["bolt", t("দৈনিক চ্যালেঞ্জ"), "#/daily"], ["repeat", t("আজকের রিভিশন"), "#/review"], ["edit", t("নিজের নোট"), "#/mynotes"], ["xcircle", t("ভুল খাতা"), "#/mistakes"], ["bookmark", t("সংরক্ষিত প্রশ্ন"), "#/saved"], ["note", t("সূত্র ও নোট"), "#/notes"], ["search", t("প্রশ্ন খুঁজুন"), "#/search"], ["gear", t("সেটিংস"), "#/settings"], ["send", t("ডেভেলপারের সঙ্গে যোগাযোগ"), "#/contact"]];
+  if (premiumOn()) items.unshift(["crown", t("প্রিমিয়াম"), "#/premium"]);
+  if (loginOn()) items.unshift(["user", t("আমার অ্যাকাউন্ট"), "#/account"]);
   sheet(h("div", {}, h("h3", {}, t("আরও")), items.map(([ic, t, href]) => h("a", { href }, h("span", { html: icon(ic) }), t))));
 }
 function openSearch() {
@@ -201,6 +209,7 @@ async function start() {
     view.append(errorBox(e));
     return;
   }
+  startAuth();
   renderShell(); // now with the logo, name and developer photo from the database
   try { if (!sessionStorage.getItem("mpb-visit")) { sessionStorage.setItem("mpb-visit", "1"); ping("visit"); } } catch {}
   window.addEventListener("hashchange", navigate);

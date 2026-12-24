@@ -57,6 +57,15 @@ export const CONFIG = {
     other: { color: "var(--brand)", icon: "book" },
   },
 
+  /** Master switches. The admin panel can override both (সাইট সেটিংস > লগইন ও প্রিমিয়াম).
+   *  Both off = the site works exactly as before: no login, no Premium, nothing locked. */
+  LOGIN_ENABLED: false,
+  PREMIUM_ENABLED: false,
+
+  /** Only used when NO Worker is connected: lock all but this many questions in total (0 = off). It is a display limit in the
+   *  browser. Anyone who opens the question files on GitHub can still read everything, so it is not real protection. */
+  SOFT_FREE_LIMIT: 0,
+
   /** Bump when you change app files so installed phones fetch the new version. */
-  VERSION: "1.1.0",
+  VERSION: "1.2.0",
 };

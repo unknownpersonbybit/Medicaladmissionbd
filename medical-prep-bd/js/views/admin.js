@@ -2,8 +2,9 @@
    Everything is saved to the Cloudflare Worker (D1). The page itself is public code; the API refuses anything without the admin token. */
 import { h, icon, bn, fmt, fmtDate, toast, modal, confirmBox, norm, downloadFile, LETTERS, pct } from "../util.js";
 import { CONFIG } from "../config.js";
-import { S, api, adminToken, loadAll, subjectKeys, subjectName, getQ, refreshOverride, setting, brand, developer, examPattern, suspectPolicy, visible, dropAdminQuestion, addAdminQuestion } from "../data.js";
-import { addTab, explTab, adsTab, textsTab } from "./admin-tabs.js";
+import { S, api, adminToken, loadAll, subjectKeys, subjectName, getQ, refreshOverride, setting, brand, developer, examPattern, suspectPolicy, visible, dropAdminQuestion, addAdminQuestion, explFor, premiumOn, loginOn } from "../data.js";
+import { uploadTab, explTab, adsTab, textsTab } from "./admin-tabs.js";
+import { ordersTab, usersTab, premiumTab } from "./admin-premium.js";
 
 const ERR = {
   wrong_password: "পাসওয়ার্ড ভুল।",
@@ -18,7 +19,8 @@ const ERR = {
   bad_subject: "বিষয়ের কোড ঠিক নয়।",
   added_needs_full_question: "যোগ করা প্রশ্নে প্রশ্ন, চারটি অপশন ও উত্তর লাগবে।",
 };
-const errText = (e) => ERR[e.message] || (e.message === "Failed to fetch" || e.name === "AbortError" ? "Worker-এ পৌঁছানো যায়নি। API_BASE ঠিক আছে কি না দেখুন।" : "সমস্যা: " + e.message);
+import { ERR_BN } from "../errors.js";
+const errText = (e) => ERR[e.message] || ERR_BN[e.message] || (e.message === "Failed to fetch" || e.name === "AbortError" ? "Worker-এ পৌঁছানো যায়নি। API_BASE ঠিক আছে কি না দেখুন।" : "সমস্যা হয়েছে। আবার চেষ্টা করুন।");
 
 export async function admin(root, _p, query) {
   root.append(h("div", { class: "row", style: { marginBottom: "0.6rem" } }, h("span", { class: "sb", style: { "--c": "var(--brand)", width: "44px", height: "44px" }, html: icon("shield") }), h("h1", { style: { fontSize: "1.8rem", margin: 0 } }, "অ্যাডমিন প্যানেল")));
@@ -55,7 +57,7 @@ function loginView(wrap, done) {
 /* ---------------- main panel with tabs ---------------- */
 async function panel(wrap, query, rerender) {
   const state = { tab: query.tab || "overview" };
-  const tabs = [["overview", "সারসংক্ষেপ"], ["questions", "প্রশ্ন সম্পাদনা"], ["add", "নতুন প্রশ্ন"], ["expl", "ব্যাখ্যা"], ["reports", "রিপোর্ট"], ["ads", "বিজ্ঞাপন"], ["texts", "লেখা পরিবর্তন"], ["settings", "সাইট সেটিংস"], ["data", "ডেটা ও ব্যাকআপ"]];
+  const tabs = [["overview", "সারসংক্ষেপ"], ["questions", "প্রশ্ন সম্পাদনা"], ["upload", "প্রশ্ন ও ব্যাখ্যা আপলোড"], ["expl", "ব্যাখ্যা"], ["orders", "অর্ডার"], ["users", "ব্যবহারকারী"], ["premium", "প্রিমিয়াম ও লগইন"], ["reports", "রিপোর্ট"], ["ads", "বিজ্ঞাপন"], ["texts", "লেখা পরিবর্তন"], ["settings", "সাইট সেটিংস"], ["data", "ডেটা ও ব্যাকআপ"]];
   const body = h("div");
   const bar = h("div", { class: "tabs", role: "tablist" });
   const call = async (path, opts = {}) => {
@@ -68,7 +70,7 @@ async function panel(wrap, query, rerender) {
     tabs.forEach(([k, t]) => bar.append(h("button", { type: "button", role: "tab", class: state.tab === k ? "on" : "", "aria-selected": String(state.tab === k), onclick: () => { state.tab = k; state.opts = null; draw(); } }, t)));
     bar.append(h("button", { type: "button", style: { marginLeft: "auto" }, onclick: () => { adminToken.clear(); rerender(); } }, "লগআউট"));
     body.innerHTML = "";
-    const fn = { overview: overviewTab, questions: questionsTab, add: addTab, expl: explTab, reports: reportsTab, ads: adsTab, texts: textsTab, settings: settingsTab, data: dataTab }[state.tab];
+    const fn = { overview: overviewTab, questions: questionsTab, upload: uploadTab, expl: explTab, orders: ordersTab, users: usersTab, premium: premiumTab, reports: reportsTab, ads: adsTab, texts: textsTab, settings: settingsTab, data: dataTab }[state.tab];
     fn(body, ctx, state).catch((e) => { console.error(e); body.append(h("p", { class: "notice" }, errText(e))); });
   };
   wrap.append(bar, body);
@@ -175,8 +177,13 @@ function openEditor(q, list, index, ctx, reported, onChange) {
   const radios = LETTERS.map((l, i) => h("label", { class: "check", title: "সঠিক উত্তর" }, h("input", { type: "radio", name: "ans", checked: i === correct, onchange: () => (correct = i) }), h("span", { class: "bubble" }, h("b", {}, l)), "সঠিক"));
   const hidden = h("input", { type: "checkbox", checked: q.hidden });
   const noteIn = h("input", { type: "text", placeholder: "নোট (ঐচ্ছিক, শুধু আপনার জন্য)" });
-  const explIn = h("textarea", { rows: 3, placeholder: "ভুল উত্তর দিলে ছাত্র এটি দেখবে", "aria-label": "ব্যাখ্যা", style: { fontFamily: "var(--font-paper)" } }); explIn.value = q.e || "";
+  const explIn = h("textarea", { rows: 3, placeholder: "ভুল উত্তর দিলে ছাত্র এটি দেখবে", "aria-label": "ব্যাখ্যা", style: { fontFamily: "var(--font-paper)" } }); let curExpl = explFor(q.id, q.e); if (curExpl && curExpl.locked) curExpl = null;
+  explIn.value = (curExpl && curExpl.t) || q.e || ""; explIn.addEventListener("input", () => { explIn.dataset.touched = "1"; });
+  const freeQ = h("input", { type: "checkbox", checked: !!q.freeMark });
+  const freeX = h("input", { type: "checkbox", checked: !!(curExpl && curExpl.free) });
   const msg = h("p", { class: "notice hide" });
+  // the admin always sees the stored explanation (even a Premium-only one) with its status
+  ctx.call("/api/admin/bank/x/" + q.key).then((r) => { const e = r.items && r.items[q.n]; if (e) { curExpl = { t: e.t, r: e.r, s: e.s, rv: e.rv, free: !!e.f }; if (!explIn.dataset.touched) explIn.value = e.t; freeX.checked = !!e.f; } }).catch(() => {});
   const frag = detectFragment(q.q);
   const fragBox = q.f.includes("tail") || q.f.includes("multiq") || frag ? (frag ? h("div", { class: "frag", style: { margin: "0.4rem 0 0.8rem" } }, "প্রশ্নের শেষে ছিটকে আসা অংশ: “" + frag + "”  যোগ করুন:", LETTERS.map((l, i) => h("button", { type: "button", title: "অপশন " + l + "-এর শেষে যোগ করুন", onclick: () => { optIns[i].value = (optIns[i].value + " " + frag).trim(); qIn.value = qIn.value.slice(0, Math.max(qIn.value.lastIndexOf("?"), qIn.value.lastIndexOf("？")) + 1); fragBox.remove(); } }, l)), h("button", { type: "button", style: { width: "auto", padding: "0 0.6rem", borderRadius: "999px" }, onclick: () => { qIn.value = qIn.value.slice(0, Math.max(qIn.value.lastIndexOf("?"), qIn.value.lastIndexOf("？")) + 1); fragBox.remove(); } }, "শুধু মুছুন")) : null) : null;
   const flagHelp = S.manifest.flag_help || {};
@@ -209,10 +216,20 @@ function openEditor(q, list, index, ctx, reported, onChange) {
     const expl = explIn.value.trim();
     if (expl) payload.e = expl;
     if (hide) payload.hidden = true;
+    if (freeQ.checked) payload.free = true;
     try {
       await ctx.call("/api/admin/override/" + q.id, { method: "PUT", body: payload });
     } catch (e) { msg.textContent = errText(e); msg.classList.remove("hide"); return; }
-    S.overrides[q.id] = { ...((changed || q.admin) ? v : {}), ...(q.admin ? { added: true, k: q.key, n: q.n } : {}), ...(expl ? { e: expl } : {}), verified: true, ...(hide ? { hidden: true } : {}) };
+    // the explanation also goes to the explanation store (the one students read), keeping its status and reference
+    const oldT = (curExpl && curExpl.t) || "";
+    if (expl !== oldT || freeX.checked !== !!(curExpl && curExpl.free)) {
+      try {
+        await ctx.call(`/api/admin/expl/${q.key}/${q.n}`, { method: "PUT", body: { t: expl, r: (curExpl && curExpl.r) || "", s: (curExpl && curExpl.s) || "draft", rv: (curExpl && curExpl.rv) || "", f: freeX.checked } });
+        const id = q.id;
+        if (expl) S.expl[id] = { t: expl, r: (curExpl && curExpl.r) || "", s: (curExpl && curExpl.s) || "draft", rv: (curExpl && curExpl.rv) || "", f: freeX.checked ? 1 : 0 }; else delete S.expl[id];
+      } catch (e) { msg.textContent = errText(e); msg.classList.remove("hide"); return; }
+    }
+    S.overrides[q.id] = { ...((changed || q.admin) ? v : {}), ...(q.admin ? { added: true, k: q.key, n: q.n } : {}), ...(expl ? { e: expl } : {}), verified: true, ...(hide ? { hidden: true } : {}), ...(freeQ.checked ? { free: true } : {}) };
     refreshOverride(q.id);
     toast("সংরক্ষিত হয়েছে");
     m().close(true);
@@ -240,7 +257,9 @@ function openEditor(q, list, index, ctx, reported, onChange) {
         h("div", { class: "field" }, h("label", {}, "অপশন (ডান পাশে সঠিক উত্তর বেছে নিন)"), optIns.map((inp, i) => h("div", { class: "row", style: { flexWrap: "nowrap", marginBottom: "0.4rem" } }, h("span", { class: "bubble", style: { width: "30px", height: "30px" } }, h("b", {}, LETTERS[i])), h("div", { class: "grow" }, inp)))),
         h("div", { class: "checks", style: { marginBottom: "0.8rem" } }, radios),
         h("label", { class: "check", style: { marginBottom: "0.8rem" } }, hidden, h("span", { class: "bubble" }, h("b", {}, "✓")), "প্রশ্নটি সরিয়ে ফেলুন (ছাত্রদের দেখাবে না)"),
-        h("div", { class: "field" }, h("label", {}, "ব্যাখ্যা (ঐচ্ছিক)"), explIn), h("div", { class: "field" }, noteIn))),
+        h("div", { class: "field" }, h("label", {}, "ব্যাখ্যা (ঐচ্ছিক)"), explIn),
+        h("label", { class: "check", style: { marginBottom: "0.5rem" } }, freeX, h("span", { class: "bubble" }, h("b", {}, "✓")), "এই ব্যাখ্যা ফ্রি নমুনা (ফ্রি ব্যবহারকারীও দেখবে)"),
+        h("label", { class: "check", style: { marginBottom: "0.8rem" } }, freeQ, h("span", { class: "bubble" }, h("b", {}, "✓")), "এই প্রশ্ন ফ্রি নমুনা (ফ্রি সীমার “নির্বাচিত” পদ্ধতিতে কাজ করে)"), h("div", { class: "field" }, noteIn))),
     msg,
     h("div", { class: "actions" },
       q.admin ? h("button", { class: "btn btn-danger btn-sm", type: "button", onclick: removeAdded }, "প্রশ্নটি মুছুন") : S.overrides[q.id] ? h("button", { class: "btn btn-danger btn-sm", type: "button", onclick: revert }, "মূল অবস্থায় ফিরুন") : null,

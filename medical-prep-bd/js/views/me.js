@@ -1,5 +1,6 @@
 import { h, icon, bn, fmt, pct, fmtDate, todayKey, rngFrom, shuffle, confetti, toast, confirmBox, modal, norm, downloadFile, debounce } from "../util.js";
-import { S, loadSubject, loadAll, subjectKeys, subjectName, subjectStyle, pool, present, getQ, developer, examPattern, visible } from "../data.js";
+import { S, loadSubject, loadAll, subjectKeys, subjectName, subjectStyle, pool, present, getQ, developer, examPattern, visible, isLocked, featureLocked } from "../data.js";
+import { premiumPrompt } from "./premium.js";
 import { stats, days, history, bookmarks, mistakes, daily as dailyStore, prefs, exportAll, importAll, resetAll } from "../store.js";
 import { questionBlock } from "../qcard.js";
 import { CONFIG } from "../config.js";
@@ -75,6 +76,8 @@ export async function progress(root) {
         h("div", { style: { width: "100%", maxWidth: "26px", height: Math.max(3, (n / max) * 84) + "px", background: n ? "var(--brand)" : "var(--line)", borderRadius: "6px 6px 2px 2px" } }),
         h("small", { class: "muted", style: { fontSize: "0.7rem" } }, bn(dt.getDate()))))))));
 
+  root.append(proPanel());
+
   // weak sets
   const sets = {};
   for (const id of ids) { const [k, n] = id.split("-"); const key = k + ":" + Math.ceil(Number(n) / CONFIG.SET_SIZE); const p = sets[key] || (sets[key] = { a: 0, c: 0 }); p.a += all[id].a; p.c += all[id].c; }
@@ -89,6 +92,37 @@ export async function progress(root) {
       h("tbody", {}, hist.map((e) => h("tr", {}, h("td", {}, h("a", { href: "#/result/" + e.id }, e.title)), h("td", {}, fmtDate(e.ts)), h("td", {}, fmt(e.marks, 2) + "/" + fmt(e.max)), h("td", {}, e.passed == null ? "-" : e.passed ? t("উত্তীর্ণ") : t("অনুত্তীর্ণ")))))))));
 }
 
+/** detailed analysis from the test history. A Premium benefit (flag proAnalytics): free students see what it contains. */
+function proPanel() {
+  const hist = history.all().filter((e) => e.total);
+  const locked = featureLocked("proAnalytics");
+  const box = h("section", { class: "section" }, h("h2", {}, t("বিস্তারিত বিশ্লেষণ"), locked ? h("span", { class: "chip", style: { marginLeft: "0.6rem" } }, h("span", { class: "lk", html: icon("crown") }), t("প্রিমিয়াম")) : null));
+  if (locked) {
+    box.append(h("div", { class: "panel locked-panel" }, h("p", {}, t("প্রিমিয়ামে পাবেন: প্রতিটি টেস্টের নম্বরের ধারা, বিষয়ভিত্তিক সঠিক-ভুল-বাদ, নেগেটিভ মার্কিংয়ে হারানো নম্বর এবং প্রতি প্রশ্নে গড় সময়।")),
+      h("button", { class: "btn btn-primary", type: "button", onclick: () => premiumPrompt(t("বিস্তারিত বিশ্লেষণ প্রিমিয়াম সুবিধা।")) }, h("span", { html: icon("crown") }), t("প্রিমিয়াম দেখুন"))));
+    return box;
+  }
+  if (hist.length < 2) { box.append(h("div", { class: "panel" }, h("p", { class: "muted" }, t("কমপক্ষে দুটি টেস্ট দিলে এখানে বিশ্লেষণ দেখা যাবে।")))); return box; }
+  const recent = hist.slice(0, 10).reverse();
+  const bars = h("div", { style: { display: "flex", alignItems: "flex-end", gap: "6px", height: "96px" } }, recent.map((e) => {
+    const p = pct(e.marks, e.max);
+    return h("div", { style: { flex: 1, display: "grid", alignContent: "end", justifyItems: "center", gap: "4px", height: "100%" }, title: e.title + ": " + bn(p) + "%" },
+      h("div", { style: { width: "100%", maxWidth: "30px", height: Math.max(3, Math.max(0, p) * 0.8) + "px", background: e.passed === false ? "var(--pulse)" : "var(--brand)", borderRadius: "6px 6px 2px 2px" } }), h("small", { class: "muted", style: { fontSize: "0.7rem" } }, bn(p)));
+  }));
+  const per = {};
+  let lost = 0, secs = 0, qn = 0;
+  for (const e of hist) {
+    lost += (e.wrong || 0) * (e.negative || 0); secs += e.used || 0; qn += e.total || 0;
+    for (const [k, v] of Object.entries(e.per || {})) { const a = per[k] || (per[k] = { total: 0, correct: 0, wrong: 0, skipped: 0 }); a.total += v.total || 0; a.correct += v.correct || 0; a.wrong += v.wrong || 0; a.skipped += v.skipped || 0; }
+  }
+  box.append(h("div", { class: "panel" },
+    h("h3", { style: { marginTop: 0 } }, t("গত {n}টি টেস্টের নম্বর (শতাংশ)", { n: bn(recent.length) })), bars,
+    h("div", { class: "kpis", style: { marginTop: "1rem" } }, kpi(fmt(lost, 2), t("নেগেটিভে হারানো নম্বর")), kpi(qn ? bn(Math.round(secs / qn)) + " " + t("সেকেন্ড") : "-", t("প্রতি প্রশ্নে গড় সময়")), kpi(bn(hist.length), t("মোট টেস্ট"))),
+    h("div", { style: { overflowX: "auto", marginTop: "0.8rem" } }, h("table", { class: "tbl" }, h("thead", {}, h("tr", {}, [t("বিষয়"), t("সঠিক"), t("ভুল"), t("বাদ"), t("নির্ভুলতা")].map((x) => h("th", {}, x)))),
+      h("tbody", {}, subjectKeys().filter((k) => per[k]).map((k) => { const v = per[k]; return h("tr", {}, h("td", {}, subjectName(k)), h("td", {}, bn(v.correct)), h("td", {}, bn(v.wrong)), h("td", {}, bn(v.skipped)), h("td", {}, bn(pct(v.correct, v.total)) + "%")); }))))));
+  return box;
+}
+
 /* ---------------- saved / mistakes ---------------- */
 async function loadFor(ids) { await Promise.all([...new Set(ids.map((i) => i.split("-")[0]))].filter((k) => S.subjects[k]).map(loadSubject)); }
 
@@ -97,7 +131,7 @@ export async function saved(root) {
   root.append(head(t("সংরক্ষিত প্রশ্ন"), t("প্রশ্নের নিচের “সংরক্ষণ” চাপলে এখানে জমা হয়।")));
   if (!ids.length) return root.append(emptyBox(t("কিছু সংরক্ষণ করা নেই"), t("পরে দেখতে চান এমন প্রশ্ন সংরক্ষণ করুন।"), "#/subjects", t("প্রশ্ন দেখুন")));
   await loadFor(ids);
-  const qs = ids.map(getQ).filter((q) => q && !q.hidden);
+  const qs = ids.map(getQ).filter((q) => q && !q.hidden && !isLocked(q));
   root.append(h("div", { class: "hero-cta", style: { marginBottom: "0.8rem" } }, h("a", { class: "btn btn-primary", href: "#/drill/saved" }, h("span", { html: icon("bolt") }), t("অনুশীলন করুন ({length})", { length: bn(qs.length) }))),
     h("div", { class: "ruled" }, qs.map((q) => questionBlock({ item: q, number: q.n, mode: "learn", extra: h("span", { class: "chip" }, subjectName(q.key)) }))));
 }
@@ -107,7 +141,7 @@ export async function mistakesPage(root) {
   root.append(head(t("ভুল খাতা"), t("যে প্রশ্নের শেষ উত্তর ভুল হয়েছে, সেগুলো এখানে থাকে। সঠিক উত্তর দিলেই তালিকা থেকে চলে যায়।")));
   if (!ids.length) return root.append(emptyBox(t("ভুল খাতা খালি"), t("চমৎকার! এখন কোনো ভুল প্রশ্ন জমা নেই।"), "#/tests", t("টেস্ট দিন")));
   await loadFor(ids);
-  const qs = ids.map(getQ).filter((q) => q && !q.hidden);
+  const qs = ids.map(getQ).filter((q) => q && !q.hidden && !isLocked(q));
   root.append(h("div", { class: "hero-cta", style: { marginBottom: "0.8rem" } }, h("a", { class: "btn btn-primary", href: "#/drill/mistakes" }, h("span", { html: icon("bolt") }), t("ভুলগুলো অনুশীলন ({length})", { length: bn(qs.length) }))),
     h("div", { class: "ruled" }, qs.map((q) => questionBlock({ item: q, number: q.n, mode: "learn", extra: h("span", { class: "chip" }, subjectName(q.key)) }))));
 }

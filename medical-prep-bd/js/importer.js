@@ -1,132 +1,331 @@
-/* Reads question files the admin uploads (JSON or CSV/TSV) and turns them into clean {q, o[4], a, e} rows.
-   Nothing here talks to the network, so it can be tested on its own. */
+/* ONE file format for adding questions together with their explanations (CSV or JSON).
+   Pure functions, no network, no DOM: the admin panel uses them in the browser and the Worker uses them again to re-check.
+   Row kinds:  new  = a new question (+ optional explanation)
+               update = an existing serial with question columns filled
+               expl = an existing serial with ONLY explanation columns filled (the question is not touched) */
 
 const BN_DIGITS = "০১২৩৪৫৬৭৮৯";
-const toAscii = (s) => String(s).replace(/[০-৯]/g, (d) => BN_DIGITS.indexOf(d));
-const norm = (s) => toAscii(s).replace(/[\u200c\u200d]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
-const clean = (s) => String(s == null ? "" : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/[ \t]+/g, " ").trim();
+export const toAscii = (s) => String(s == null ? "" : s).replace(/[০-৯]/g, (d) => BN_DIGITS.indexOf(d));
+const toBn = (n) => String(n).replace(/\d/g, (d) => BN_DIGITS[d]);
+export const normText = (s) => toAscii(s).replace(/[\u200c\u200d]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+const clean = (s) => String(s == null ? "" : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/\r/g, "").replace(/[ \t]+/g, " ").trim();
+export const LETTERS = ["ক", "খ", "গ", "ঘ"];
 const LETTER = { "ক": 0, "খ": 1, "গ": 2, "ঘ": 3, a: 0, b: 1, c: 2, d: 3, "1": 0, "2": 1, "3": 2, "4": 3 };
 
-const pick = (obj, names) => { for (const n of names) if (obj[n] != null && obj[n] !== "") return obj[n]; return undefined; };
+export const LIMITS = { question: 1200, option: 500, explanation: 1500, reference: 200, rows: 1000 };
+export const EXAMPLE = "উদাহরণ";
+export const SAMPLE_QUESTION = "বাংলাদেশের রাজধানী কোনটি?";
 
-function readOptions(o) {
-  const arr = pick(o, ["options", "o", "choices"]);
-  if (Array.isArray(arr)) return arr.map(clean);
-  if (arr && typeof arr === "object") {
-    for (const set of [["ক", "খ", "গ", "ঘ"], ["A", "B", "C", "D"], ["a", "b", "c", "d"], ["1", "2", "3", "4"]]) if (set.every((k) => arr[k] != null)) return set.map((k) => clean(arr[k]));
-  }
-  for (const set of [["ক", "খ", "গ", "ঘ"], ["A", "B", "C", "D"], ["a", "b", "c", "d"], ["option1", "option2", "option3", "option4"], ["opt1", "opt2", "opt3", "opt4"], ["1", "2", "3", "4"]]) if (set.every((k) => o[k] != null)) return set.map((k) => clean(o[k]));
-  return null;
+/* ---------------- templates (also saved as real files in /templates) ---------------- */
+export const CSV_HEADER = ["serial", "question", "option_ক", "option_খ", "option_গ", "option_ঘ", "correct", "explanation", "reference", "free", "status"];
+const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
+export const TEMPLATE_CSV = "\uFEFF" + CSV_HEADER.join(",") + "\n" + [EXAMPLE, SAMPLE_QUESTION, "ঢাকা", "চট্টগ্রাম", "রাজশাহী", "খুলনা", "ক", "বাংলাদেশের রাজধানী ঢাকা।", "সাধারণ জ্ঞান (উদাহরণ)", "না", "খসড়া"].map(q).join(",") + "\n";
+export const TEMPLATE_JSON = JSON.stringify([{
+  serial: EXAMPLE, question: SAMPLE_QUESTION, options: { "ক": "ঢাকা", "খ": "চট্টগ্রাম", "গ": "রাজশাহী", "ঘ": "খুলনা" },
+  correctOption: "ক", explanation: "বাংলাদেশের রাজধানী ঢাকা।", reference: "সাধারণ জ্ঞান (উদাহরণ)", free: false, status: "খসড়া",
+}], null, 2) + "\n";
+
+/* ---------------- stripping and small parsers ---------------- */
+export function stripHtml(s) {
+  return String(s == null ? "" : s).replace(/<\s*br\s*\/?>/gi, "\n").replace(/<\/(p|div|li)>/gi, "\n").replace(/<[^>]*>/g, "")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n");
 }
-
-function readAnswer(o, opts) {
-  // compact rows from this site use a zero based "a"
-  if (Number.isInteger(o.a) && o.a >= 0 && o.a <= 3 && o.answer == null && o.correctOption == null) return o.a;
-  const raw = pick(o, ["correctOption", "answer", "correct", "ans", "correctAnswer", "সঠিক", "উত্তর", "a"]);
-  if (raw == null) return -1;
-  const s = clean(raw).replace(/[.)\s]+$/g, "");
-  const key = toAscii(s).toLowerCase();
-  if (key in LETTER) return LETTER[key];
+export function parseBool(v) {
+  const s = normText(v).replace(/[.]/g, "");
+  if (s === "") return { value: false, empty: true };
+  if (["হ্যাঁ", "হ্যা", "হাঁ", "1", "true", "yes", "y", "ফ্রি"].includes(s)) return { value: true };
+  if (["না", "0", "false", "no", "n"].includes(s)) return { value: false };
+  return { error: true };
+}
+export function parseStatus(v) {
+  const s = normText(v);
+  if (!s) return { empty: true };
+  if (["খসড়া", "draft"].includes(s)) return { value: "draft" };
+  if (["যাচাইকৃত", "যাচাই করা", "reviewed", "verified", "review"].includes(s)) return { value: "reviewed" };
+  return { error: true };
+}
+export function parseAnswer(v, opts) {
+  if (v == null || v === "") return -1;
+  const raw = clean(v), s = toAscii(raw).replace(/[.)\s:]+$/g, "").replace(/^[(\s]+/, "").toLowerCase();
   if (s in LETTER) return LETTER[s];
-  const i = opts.findIndex((t) => norm(t) === norm(raw));
-  return i;
+  if (raw in LETTER) return LETTER[raw];
+  const m = s.match(/^(?:option_?|opt_?|অপশন_?)([a-d1-4ক-ঘ])$/);
+  if (m && m[1] in LETTER) return LETTER[m[1]];
+  if (opts) { const i = opts.findIndex((t) => t && normText(t) === normText(raw)); if (i >= 0) return i; }
+  return -1;
 }
 
-/** one object from a JSON file or a CSV row -> {row} or {error} */
-export function normalizeItem(o) {
-  if (!o || typeof o !== "object") return { error: "এটি প্রশ্ন নয়" };
-  const q = clean(pick(o, ["question", "q", "text", "প্রশ্ন"]));
-  if (!q) return { error: "প্রশ্ন খালি" };
-  if (q.length > 1200) return { error: "প্রশ্ন ১২০০ অক্ষরের বেশি" };
-  const opts = readOptions(o);
-  if (!opts) return { error: "চারটি অপশন পাওয়া যায়নি" };
-  if (opts.length !== 4) return { error: "ঠিক চারটি অপশন লাগবে (আছে " + opts.length + "টি)" };
-  if (opts.some((t) => !t)) return { error: "কোনো অপশন খালি" };
-  if (opts.some((t) => t.length > 500)) return { error: "অপশন ৫০০ অক্ষরের বেশি" };
-  if (new Set(opts.map(norm)).size !== 4) return { error: "দুটি অপশন হুবহু এক" };
-  const a = readAnswer(o, opts);
-  if (!(a >= 0 && a <= 3)) return { error: "সঠিক উত্তর বোঝা যায়নি (ক/খ/গ/ঘ বা A/B/C/D লিখুন)" };
-  const e = clean(pick(o, ["explanation", "e", "ব্যাখ্যা", "explain"]) || "");
-  if (e.length > 2000) return { error: "ব্যাখ্যা ২০০০ অক্ষরের বেশি" };
-  return { row: { q, o: opts, a, e } };
-}
-
-/** minimal CSV/TSV parser with quotes */
+/* ---------------- CSV ---------------- */
 export function parseCsv(text) {
   text = String(text).replace(/^\uFEFF/, "");
   const first = text.split(/\r?\n/, 1)[0];
   const delim = first.includes("\t") ? "\t" : (first.match(/;/g) || []).length > (first.match(/,/g) || []).length ? ";" : ",";
-  const rows = []; let row = [], cur = "", q = false;
+  const rows = []; let row = [], cur = "", inq = false, line = 1, start = 1;
+  const push = () => { row.push(cur); cur = ""; if (row.some((x) => x.trim())) rows.push({ cells: row, line: start }); row = []; };
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
-    else if (c === '"') q = true;
+    if (inq) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else inq = false; } else { cur += c; if (c === "\n") line++; } }
+    else if (c === '"' && cur === "") inq = true;
     else if (c === delim) { row.push(cur); cur = ""; }
-    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; row.push(cur); cur = ""; if (row.some((x) => x.trim())) rows.push(row); row = []; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && text[i + 1] === "\n") i++; push(); line++; start = line; }
     else cur += c;
   }
-  row.push(cur); if (row.some((x) => x.trim())) rows.push(row);
+  if (cur !== "" || row.length) push();
   return rows;
 }
 
-const HEADS = { question: "question", q: "question", প্রশ্ন: "question", a: "A", b: "B", c: "C", d: "D", "ক": "ক", "খ": "খ", "গ": "গ", "ঘ": "ঘ",
-  option1: "1", option2: "2", option3: "3", option4: "4", "অপশন১": "1", "অপশন২": "2", "অপশন৩": "3", "অপশন৪": "4",
-  answer: "answer", correct: "answer", "উত্তর": "answer", "সঠিক": "answer", correctoption: "answer", explanation: "explanation", "ব্যাখ্যা": "explanation" };
+/* header names (Bangla or English, any order) -> field */
+const canon = (h) => toAscii(h).replace(/[\u200c\u200d]/g, "").trim().toLowerCase().replace(/[\s\-.]+/g, "_");
+const OPT_KEYS = [["ক", "a", "1"], ["খ", "b", "2"], ["গ", "c", "3"], ["ঘ", "d", "4"]];
+const HEADS = (() => {
+  const m = {};
+  const add = (field, names) => names.forEach((n) => { m[canon(n)] = field; });
+  add("serial", ["serial", "sl", "sl_no", "no", "number", "n", "id", "ক্রম", "ক্রমিক", "ক্রমিক_নং", "সিরিয়াল", "নং"]);
+  add("question", ["question", "q", "text", "প্রশ্ন"]);
+  add("correct", ["correct", "correctoption", "correct_option", "answer", "ans", "right", "সঠিক", "সঠিক_উত্তর", "উত্তর"]);
+  add("correctText", ["correctanswer", "correct_answer", "answer_text", "সঠিক_উত্তরের_লেখা"]);
+  add("explanation", ["explanation", "explain", "expl", "e", "ব্যাখ্যা"]);
+  add("reference", ["reference", "ref", "source", "সূত্র", "রেফারেন্স"]);
+  add("free", ["free", "ফ্রি"]);
+  add("status", ["status", "অবস্থা", "স্ট্যাটাস"]);
+  OPT_KEYS.forEach((ks, i) => ks.forEach((k) => ["option_" + k, "opt_" + k, "option" + k, "অপশন_" + k, "অপশন" + k, k].forEach((n) => { m[canon(n)] = "o" + i; })));
+  m[canon("a")] = "o0"; m[canon("b")] = "o1"; m[canon("c")] = "o2"; m[canon("d")] = "o3";
+  return m;
+})();
 
-/** text of the uploaded file -> { items: [{line, row?|error}] } where line starts at 1 */
-export function parseQuestionFile(text) {
-  text = String(text || "").trim();
-  if (!text) return { items: [], fatal: "ফাইল খালি" };
-  const out = [];
+/* ---------------- reading a whole file ---------------- */
+/** text of the uploaded file -> { rows: [{line, raw}], fatal? }   (raw = {serial, question, options[4]|null, correct, ...}) */
+export function readFile(text) {
+  text = String(text || "").replace(/^\uFEFF/, "").trim();
+  if (!text) return { rows: [], fatal: "ফাইল খালি" };
+  const rows = [];
   if (text[0] === "[" || text[0] === "{") {
     let data;
-    try { data = JSON.parse(text); } catch (e) { return { items: [], fatal: "JSON ঠিকমতো লেখা নয়: " + e.message }; }
-    if (!Array.isArray(data)) data = data.questions || data.items || data.data || (Array.isArray(Object.values(data)[0]) ? Object.values(data)[0] : null);
-    if (!Array.isArray(data)) return { items: [], fatal: "প্রশ্নের তালিকা (array) পাওয়া যায়নি" };
-    data.forEach((o, i) => out.push({ line: i + 1, ...normalizeItem(o) }));
-    return { items: out };
+    try { data = JSON.parse(text); } catch (e) { return { rows: [], fatal: "JSON ঠিকমতো লেখা নয়: " + e.message }; }
+    if (!Array.isArray(data)) data = data.questions || data.items || data.data || (Object.values(data).find(Array.isArray) || null);
+    if (!Array.isArray(data)) return { rows: [], fatal: "প্রশ্নের তালিকা (array) পাওয়া যায়নি" };
+    data.forEach((o, i) => rows.push({ line: i + 1, raw: fromJsonItem(o) }));
+    return { rows };
   }
-  const rows = parseCsv(text);
-  if (rows.length < 2) return { items: [], fatal: "CSV-তে হেডার ও অন্তত একটি প্রশ্ন লাগবে" };
-  const head = rows[0].map((h) => HEADS[clean(h).toLowerCase()] || HEADS[clean(h)] || clean(h));
-  if (!head.includes("question")) return { items: [], fatal: "হেডারে “question” (বা “প্রশ্ন”) কলাম নেই" };
-  rows.slice(1).forEach((r, i) => {
-    const o = {}; head.forEach((k, j) => { if (r[j] != null) o[k] = r[j]; });
-    out.push({ line: i + 2, ...normalizeItem(o) });
-  });
-  return { items: out };
+  const table = parseCsv(text);
+  if (table.length < 2) return { rows: [], fatal: "CSV-তে হেডার ও অন্তত একটি সারি লাগবে" };
+  const head = table[0].cells.map((h) => HEADS[canon(h)] || "");
+  if (!head.includes("question") && !head.includes("explanation") && !head.includes("serial")) return { rows: [], fatal: "হেডারে “question” (বা “প্রশ্ন”) কলাম নেই। টেমপ্লেট ডাউনলোড করে ব্যবহার করুন" };
+  for (const r of table.slice(1)) {
+    const raw = { options: [null, null, null, null] };
+    head.forEach((f, j) => {
+      if (!f || r.cells[j] == null) return;
+      if (/^o[0-3]$/.test(f)) raw.options[Number(f[1])] = r.cells[j]; else raw[f] = r.cells[j];
+    });
+    rows.push({ line: r.line, raw });
+  }
+  return { rows };
 }
 
-/** mark duplicates against the existing questions (list of {q, o}) and inside the file itself */
-export function markDuplicates(items, existing) {
-  const seen = new Set(existing.map((x) => norm(x.q)));
-  for (const it of items) {
-    if (!it.row) continue;
-    const k = norm(it.row.q);
-    if (seen.has(k)) it.dup = true; else seen.add(k);
+function fromJsonItem(o) {
+  if (!o || typeof o !== "object" || Array.isArray(o)) return { invalid: true };
+  const g = (...ks) => { for (const k of ks) if (o[k] != null && o[k] !== "") return o[k]; return undefined; };
+  let options = [null, null, null, null];
+  const arr = g("options", "o", "choices");
+  if (Array.isArray(arr)) options = [0, 1, 2, 3].map((i) => (arr[i] != null ? arr[i] : null));
+  else {
+    const src = arr && typeof arr === "object" ? arr : o;
+    for (const set of [["ক", "খ", "গ", "ঘ"], ["A", "B", "C", "D"], ["a", "b", "c", "d"], ["option_ক", "option_খ", "option_গ", "option_ঘ"], ["option_a", "option_b", "option_c", "option_d"], ["option1", "option2", "option3", "option4"], ["opt1", "opt2", "opt3", "opt4"], ["1", "2", "3", "4"]]) {
+      if (set.some((k) => src[k] != null)) { options = set.map((k) => (src[k] != null ? src[k] : null)); break; }
+    }
   }
-  return items;
-}
-
-/** ids and explanations from a file: {"biology-12": "text"} | [{id, explanation}] | CSV id,explanation */
-export function parseExplanationFile(text) {
-  text = String(text || "").trim();
-  const out = {}, errors = [];
-  if (!text) return { items: out, errors: ["ফাইল খালি"] };
-  const put = (id, e, where) => {
-    id = clean(id); e = String(e == null ? "" : e).replace(/\r/g, "").trim();
-    if (!/^[a-z0-9_-]{3,40}$/i.test(id)) return errors.push(where + ": প্রশ্ন আইডি ঠিক নয়");
-    if (e.length > 2000) return errors.push(where + ": ব্যাখ্যা ২০০০ অক্ষরের বেশি");
-    if (e) out[id] = e;
+  // compact rows made by this site use a zero based numeric "a" with "q"/"o"
+  const compact = Array.isArray(o.o) && Number.isInteger(o.a) && g("correct", "correctOption", "answer") === undefined;
+  return {
+    serial: g("serial", "n", "id", "number", "ক্রম", "সিরিয়াল"), question: g("question", "q", "text", "প্রশ্ন"), options,
+    correct: compact ? LETTERS[o.a] : g("correctOption", "correct", "answer", "ans", "সঠিক", "উত্তর"),
+    correctText: g("correctAnswer", "correct_answer"), explanation: g("explanation", "e", "ব্যাখ্যা", "explain"),
+    reference: g("reference", "ref", "সূত্র"), free: o.free, status: g("status", "অবস্থা"),
   };
-  if (text[0] === "[" || text[0] === "{") {
-    let d; try { d = JSON.parse(text); } catch (e) { return { items: out, errors: ["JSON ঠিকমতো লেখা নয়: " + e.message] }; }
-    if (Array.isArray(d)) d.forEach((o, i) => put(o && (o.id || o.qid), o && (o.explanation != null ? o.explanation : o.e), "সারি " + (i + 1)));
-    else Object.entries(d).forEach(([k, v]) => put(k, typeof v === "object" && v ? (v.explanation != null ? v.explanation : v.e) : v, k));
-  } else {
-    const rows = parseCsv(text);
-    const hasHead = /^(id|qid)$/i.test(clean(rows[0][0]));
-    rows.slice(hasHead ? 1 : 0).forEach((r, i) => put(r[0], r[1], "লাইন " + (i + 1 + (hasHead ? 1 : 0))));
+}
+
+/* ---------------- one row ---------------- */
+const TAIL_OK = /[।.)\]”’"]$/;
+/** checks for the problems build_data.py also looks for. They do not stop the import: the question is saved hidden. */
+export function questionFlags(question, opts) {
+  const f = [];
+  if ((question.match(/[?？]/g) || []).length >= 2) f.push("multiq");
+  const m = question.match(/[?？]\s*(\S.*)$/s);
+  if (m && !(TAIL_OK.test(m[1].trim()) || /=/.test(m[1]) || /^[(\[]/.test(m[1].trim()))) f.push("tail");
+  if (new Set(opts.map(normText)).size !== opts.length) f.push("dupopt");
+  if (opts.some((o) => /\n/.test(o) || /(^|\s)[ক-ঘ][).]\s+\S+.*\s[ক-ঘ][).]\s/.test(o) || /\s[(][ক-ঘ][)]\s/.test(o))) f.push("merged");
+  return f;
+}
+export const FLAG_TEXT = {
+  multiq: "প্রশ্নে একাধিক প্রশ্নচিহ্ন (দুটি প্রশ্ন জোড়া লেগে থাকতে পারে)", tail: "প্রশ্নচিহ্নের পরে বাড়তি লেখা",
+  dupopt: "দুটি অপশন হুবহু এক", merged: "একাধিক অপশন জোড়া লেগে আছে", anskey: "সঠিক উত্তরের লেখা আর বাছাই করা অপশন মেলে না",
+};
+
+/** raw row -> normalized row with Bangla messages. errors = cannot import; flags = imported but kept hidden; warnings = just a note. */
+export function normalizeRow(raw, line) {
+  const r = { line, n: null, kind: "", q: "", o: [], a: -1, e: "", ref: "", free: null, status: "", errors: [], flags: [], warnings: [], example: false };
+  const at = (msg) => "সারি " + toBn(line) + ": " + msg;
+  if (!raw || raw.invalid) { r.errors.push(at("এটি সারি নয়")); return r; }
+  // serial
+  const sRaw = clean(raw.serial);
+  if (sRaw === EXAMPLE || sRaw.replace(/\s/g, "") === EXAMPLE) { r.example = true; r.errors.push(at("উদাহরণ সারিটি মুছে ফেলুন")); return r; }
+  if (sRaw) {
+    const s = toAscii(sRaw);
+    if (!/^\d{1,7}$/.test(s) || Number(s) < 1) r.errors.push(at("ক্রম (serial) একটি সংখ্যা হতে হবে"));
+    else r.n = Number(s);
   }
-  return { items: out, errors };
+  // text fields
+  r.q = clean(raw.question);
+  const opts = (raw.options || [null, null, null, null]).map((x) => (x == null ? "" : clean(x)));
+  const anyOpt = opts.some(Boolean);
+  r.e = stripHtml(raw.explanation == null ? "" : raw.explanation).replace(/[ \t]+/g, " ").trim();
+  r.ref = clean(stripHtml(raw.reference == null ? "" : raw.reference));
+  if (r.e.length > LIMITS.explanation) r.errors.push(at("ব্যাখ্যা " + toBn(LIMITS.explanation) + " অক্ষরের বেশি"));
+  if (r.ref.length > LIMITS.reference) r.errors.push(at("সূত্র " + toBn(LIMITS.reference) + " অক্ষরের বেশি"));
+  if (r.e && !r.ref) r.warnings.push(at("সূত্র (reference) নেই"));
+  // free / status
+  if (raw.free != null && raw.free !== "") {
+    const b = typeof raw.free === "boolean" ? { value: raw.free } : parseBool(raw.free);
+    if (b.error) r.errors.push(at("ফ্রি কলামে হ্যাঁ বা না লিখুন")); else r.free = b.value;
+  }
+  if (raw.status != null && raw.status !== "") {
+    const st = parseStatus(raw.status);
+    if (st.error) r.errors.push(at("অবস্থা হবে খসড়া বা যাচাইকৃত")); else r.status = st.value || "";
+  }
+  const hasQ = !!r.q || anyOpt;
+  if (!hasQ) {
+    // explanation-only row
+    r.kind = "expl";
+    if (r.n == null) r.errors.push(at("শুধু ব্যাখ্যার সারিতে ক্রম (serial) লাগবে"));
+    else if (!r.e && !r.ref) r.errors.push(at("প্রশ্ন বা ব্যাখ্যা কিছুই নেই"));
+    return r;
+  }
+  // full question row
+  r.kind = r.n == null ? "new" : "?";
+  if (!r.q) r.errors.push(at("প্রশ্ন খালি"));
+  else if (r.q.length > LIMITS.question) r.errors.push(at("প্রশ্ন " + toBn(LIMITS.question) + " অক্ষরের বেশি"));
+  if (raw.question === SAMPLE_QUESTION && r.n == null && sRaw === "") { /* the sample is only rejected through its serial word */ }
+  let gaps = 0;
+  opts.forEach((o, i) => {
+    if (!o) { gaps++; r.errors.push(at(LETTERS[i] + " অপশন খালি")); }
+    else if (o.length > LIMITS.option) r.errors.push(at(LETTERS[i] + " অপশন " + toBn(LIMITS.option) + " অক্ষরের বেশি"));
+  });
+  r.o = opts;
+  const a = parseAnswer(raw.correct, opts);
+  if (raw.correct == null || raw.correct === "") {
+    if (raw.correctText != null && raw.correctText !== "") {
+      const i = opts.findIndex((o) => o && normText(o) === normText(raw.correctText));
+      if (i < 0) r.errors.push(at("সঠিক উত্তর কোনো অপশনের সাথে মেলে না")); else r.a = i;
+    } else r.errors.push(at("সঠিক উত্তর ক/খ/গ/ঘ হতে হবে"));
+  } else if (a < 0) r.errors.push(at("সঠিক উত্তর ক/খ/গ/ঘ হতে হবে"));
+  else r.a = a;
+  if (r.a >= 0 && raw.correctText != null && raw.correctText !== "" && opts[r.a] && normText(opts[r.a]) !== normText(raw.correctText)) r.flags.push("anskey");
+  if (!gaps && r.q) for (const f of questionFlags(r.q, opts)) r.flags.push(f);
+  return r;
+}
+
+/* ---------------- whole file against what already exists ----------------
+   ctx = { existing: Map(serial -> questionText), maxSerial: number, byText: Map(normalizedText -> serial) }   mode: "new" | "update" | "replace" */
+export function analyse(rows, ctx, mode = "new") {
+  const items = rows.map((x) => { const r = normalizeRow(x.raw, x.line); r.rawRow = x.raw; return r; });
+  let next = ctx.maxSerial || 0;
+  const usedSerial = new Set(), seenText = new Map();
+  for (const it of items) it.serialGiven = it.n != null;
+  // serials written in the file come first, so auto serials never collide with them
+  for (const it of items) if (it.n != null && it.n > next && !ctx.existing.has(it.n)) next = Math.max(next, it.n);
+  for (const it of items) {
+    if (it.errors.length) continue;
+    const exists = it.n != null && ctx.existing.has(it.n);
+    if (it.kind === "expl") {
+      if (!exists) { it.errors.push("সারি " + toBn(it.line) + ": ক্রম " + toBn(it.n) + "-এর প্রশ্ন পাওয়া যায়নি"); continue; }
+      it.act = "expl";
+    } else if (it.n == null) { it.act = "new"; it.n = ++next; it.auto = true; }
+    else if (exists) {
+      it.act = mode === "new" ? "skip" : "update";
+      if (mode === "new" && (it.e || it.ref)) it.act = "expl-only"; // keep the question, attach the explanation
+    } else it.act = "new";
+    if (it.act === "new" || it.act === "update") {
+      const key = normText(it.q);
+      const other = ctx.byText.get(key);
+      if (other != null && other !== it.n) { it.dup = true; it.dupOf = other; }
+      else if (seenText.has(key) && seenText.get(key) !== it.n) { it.dup = true; it.dupOf = seenText.get(key); }
+      else seenText.set(key, it.n);
+    }
+    if (it.n != null) {
+      if (usedSerial.has(it.n) && it.act !== "expl" && it.act !== "expl-only") { it.errors.push("সারি " + toBn(it.line) + ": ক্রম " + toBn(it.n) + " ফাইলে একাধিকবার আছে"); continue; }
+      if (it.act === "new" || it.act === "update") usedSerial.add(it.n);
+    }
+  }
+  const sum = { total: items.length, new: 0, update: 0, withExpl: 0, noExpl: 0, expl: 0, dup: 0, bad: 0, skip: 0, flagged: 0 };
+  for (const it of items) {
+    if (it.errors.length) { sum.bad++; continue; }
+    if (it.dup) { sum.dup++; continue; }
+    if (it.act === "new") { sum.new++; if (it.flags.length) sum.flagged++; (it.e ? sum.withExpl++ : sum.noExpl++); }
+    else if (it.act === "update") { sum.update++; if (it.flags.length) sum.flagged++; if (it.e) sum.withExpl++; }
+    else if (it.act === "expl" || it.act === "expl-only") { sum.expl++; sum.withExpl += it.e ? 1 : 0; }
+    else if (it.act === "skip") sum.skip++;
+  }
+  return { items, sum };
+}
+
+/** rows the Worker needs: only the ones that will be written */
+export function toPayload(items, opts = {}) {
+  const out = [];
+  for (const it of items) {
+    if (it.errors.length || it.dup || it.act === "skip" || !it.act) continue;
+    const row = { act: it.act === "expl-only" ? "expl" : it.act, n: it.n };
+    if (row.act === "new" || row.act === "update") { row.q = it.q; row.o = it.o; row.a = it.a; if (it.flags.length) row.f = it.flags; }
+    if (it.e !== "" || it.ref !== "" || opts.replace) { row.e = it.e; row.ref = it.ref; }
+    row.free = it.free == null ? null : !!it.free;
+    row.st = it.status || "";
+    out.push(row);
+  }
+  return out;
+}
+
+/** the Worker re-checks every canonical row with the same rules; returns {error?, row?} */
+export function checkPayloadRow(p) {
+  if (!p || typeof p !== "object") return { error: "bad_row" };
+  if (!["new", "update", "expl"].includes(p.act)) return { error: "bad_act" };
+  if (!Number.isInteger(p.n) || p.n < 1 || p.n > 9999999) return { error: "bad_serial" };
+  const out = { act: p.act, n: p.n };
+  if (p.act !== "expl") {
+    const raw = { question: p.q, options: Array.isArray(p.o) ? p.o : [], correct: LETTERS[p.a] };
+    const r = normalizeRow(raw, 0);
+    if (r.errors.length) return { error: "bad_question" };
+    out.q = r.q; out.o = r.o; out.a = r.a;
+    out.f = r.flags.slice();
+    if (Array.isArray(p.f)) for (const f of p.f) if (typeof f === "string" && /^[a-z]{2,12}$/.test(f) && !out.f.includes(f)) out.f.push(f);
+  }
+  if (p.e != null) {
+    const e = stripHtml(String(p.e)).replace(/[ \t]+/g, " ").trim();
+    if (e.length > LIMITS.explanation) return { error: "explanation_too_long" };
+    out.e = e;
+  }
+  if (p.ref != null) { out.ref = clean(stripHtml(String(p.ref))).slice(0, LIMITS.reference); }
+  out.free = p.free == null ? null : !!p.free;
+  out.st = p.st === "reviewed" ? "reviewed" : p.st === "draft" ? "draft" : "";
+  return { row: out };
+}
+
+/** CSV with only the failing rows plus a Bangla "সমস্যা" column, so it can be fixed and uploaded again */
+export function errorCsv(items) {
+  const cell = (s) => '"' + String(s == null ? "" : s).replace(/"/g, '""') + '"';
+  const out = [CSV_HEADER.concat("সমস্যা").join(",")];
+  for (const it of items) {
+    if (!it.errors.length) continue;
+    const raw = it.rawRow || {};
+    const o = raw.options || [];
+    out.push([raw.serial, raw.question, o[0], o[1], o[2], o[3], raw.correct != null ? raw.correct : raw.correctText, raw.explanation, raw.reference, raw.free, raw.status, it.errors.map((e) => e.replace(/^সারি [০-৯]+: /, "")).join("; ")].map(cell).join(","));
+  }
+  return "\uFEFF" + out.join("\n") + "\n";
+}
+
+/** export in the same template format (used for per-subject export) */
+export function toTemplateCsv(list) {
+  const cell = (s) => '"' + String(s == null ? "" : s).replace(/"/g, '""') + '"';
+  const out = [CSV_HEADER.join(",")];
+  for (const x of list) out.push([x.n, x.q, x.o[0], x.o[1], x.o[2], x.o[3], LETTERS[x.a], x.e || "", x.ref || "", x.free ? "হ্যাঁ" : "না", x.st === "reviewed" ? "যাচাইকৃত" : x.e ? "খসড়া" : ""].map(cell).join(","));
+  return "\uFEFF" + out.join("\n") + "\n";
 }
