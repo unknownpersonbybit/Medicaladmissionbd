@@ -1,0 +1,91 @@
+{
+ "subjects": {
+  "biology": {
+   "raw": 2936,
+   "kept": 2936,
+   "clean": 2140,
+   "flagged": 796,
+   "flag_codes": {
+    "tail": 737,
+    "dangling": 41,
+    "conflict": 34,
+    "dupopt": 2,
+    "multiq": 26,
+    "missing": 1,
+    "script": 1
+   },
+   "split_options_repaired": 41,
+   "exact_duplicates_removed": []
+  },
+  "chemistry": {
+   "raw": 2480,
+   "kept": 2480,
+   "clean": 1239,
+   "flagged": 1241,
+   "flag_codes": {
+    "dangling": 157,
+    "tail": 1221,
+    "dupopt": 4,
+    "multiq": 9,
+    "script": 2
+   },
+   "split_options_repaired": 11,
+   "exact_duplicates_removed": []
+  },
+  "physics": {
+   "raw": 1493,
+   "kept": 1493,
+   "clean": 1424,
+   "flagged": 69,
+   "flag_codes": {
+    "tail": 61,
+    "script": 7,
+    "multiq": 4,
+    "dangling": 6
+   },
+   "split_options_repaired": 4,
+   "exact_duplicates_removed": []
+  },
+  "english": {
+   "raw": 1499,
+   "kept": 1499,
+   "clean": 1347,
+   "flagged": 152,
+   "flag_codes": {
+    "tail": 66,
+    "mixlang": 94,
+    "conflict": 2
+   },
+   "split_options_repaired": 5,
+   "exact_duplicates_removed": []
+  },
+  "gk": {
+   "raw": 1484,
+   "kept": 1484,
+   "clean": 1228,
+   "flagged": 256,
+   "flag_codes": {
+    "tail": 253,
+    "dangling": 16,
+    "multiq": 1,
+    "script": 3,
+    "dupopt": 1
+   },
+   "split_options_repaired": 7,
+   "exact_duplicates_removed": []
+  }
+ },
+ "generated_by": "tools/build_data.py",
+ "flag_help": {
+  "tail": "প্রশ্নের শেষে ? এর পরে অতিরিক্ত শব্দ (অপশনের অংশ প্রশ্নে চলে এসেছে)",
+  "multiq": "প্রশ্নে একাধিক প্রশ্নচিহ্ন (দুটি প্রশ্ন জুড়ে গেছে)",
+  "badstart": "লেখা অসম্পূর্ণভাবে শুরু হয়েছে",
+  "script": "অন্য ভাষার অপ্রাসঙ্গিক অক্ষর আছে",
+  "dupopt": "দুটি অপশন হুবহু এক",
+  "dangling": "অপশন অসম্পূর্ণ (ও / এবং / — দিয়ে শেষ)",
+  "missing": "চারটি অপশন পাওয়া যায়নি",
+  "conflict": "একই প্রশ্নে ভিন্ন উত্তর পাওয়া গেছে",
+  "mixlang": "ইংরেজি প্রশ্নে বাংলা অংশ ঢুকে গেছে",
+  "badans": "সঠিক উত্তরের অপশন পাওয়া যায়নি"
+ }
+}

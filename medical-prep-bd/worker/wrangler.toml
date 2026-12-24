@@ -1,0 +1,12 @@
+name = "mcq-prep-api"
+main = "index.js"
+compatibility_date = "2024-11-01"
+
+[vars]
+# Your GitHub Pages address (no trailing slash). Several origins: "https://a.github.io,https://mysite.com"
+ALLOWED_ORIGIN = "https://YOUR-GITHUB-USERNAME.github.io"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mcq-db"
+database_id = "PASTE-YOUR-DATABASE-ID-HERE"   # printed by: npx wrangler d1 create mcq-db
